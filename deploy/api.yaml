@@ -28,6 +28,8 @@ spec:
             - {name: COST_DATA, value: /data}
             - {name: COST_ORIGINS, value: "https://costofexile.com,https://www.costofexile.com"}
             - {name: COST_UA, value: "CostofExile/0.1 (+https://costofexile.com)"}
+            # GGG answers 403 to this datacenter's IPs; the site's hourly GitHub job publishes a copy
+            - {name: COST_STATS_MIRRORS, value: "https://costofexile.com/data/stats.json"}
             - name: COST_SALT                # random string used to hash visitor IPs; lives in a Secret, not in git
               valueFrom: {secretKeyRef: {name: api-secrets, key: salt}}
           volumeMounts:

@@ -7,6 +7,7 @@ download it once a day and match each mod line of an item against the templates.
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from pathlib import Path
@@ -29,6 +30,8 @@ def template(line: str) -> tuple[str, list[float]]:
 class StatIndex:
     def __init__(self, cache: Path, user_agent: str, max_age: int = 86400):
         self.cache, self.ua, self.max_age = cache, user_agent, max_age
+        mirrors = [u.strip() for u in os.environ.get("COST_STATS_MIRRORS", "").split(",") if u.strip()]
+        self.sources = [STATS_URL] + mirrors
         self.by_kind: dict[str, dict[str, list[str]]] = {}
         self.loaded_at = 0.0
 
@@ -46,10 +49,26 @@ class StatIndex:
     def load(self, force: bool = False) -> None:
         fresh = self.cache.exists() and time.time() - self.cache.stat().st_mtime < self.max_age
         if not fresh or force:
-            r = httpx.get(STATS_URL, headers={"User-Agent": self.ua}, timeout=30)
-            r.raise_for_status()
-            self.cache.parent.mkdir(parents=True, exist_ok=True)
-            self.cache.write_text(r.text)
+            err = None
+            for url in self.sources:        # GGG first; mirrors after (GGG refuses some datacenter IPs)
+                try:
+                    r = httpx.get(url, headers={"User-Agent": self.ua}, timeout=30, follow_redirects=True)
+                    r.raise_for_status()
+                    data = r.json()
+                    if not data.get("result"):
+                        raise ValueError("no result in stat list")
+                    self.cache.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = self.cache.with_suffix(".tmp")
+                    tmp.write_text(r.text)
+                    tmp.replace(self.cache)
+                    err = None
+                    break
+                except Exception as e:
+                    err = e
+                    print(f"stat list from {url}: {e!r}", flush=True)
+            if err and not self.cache.exists():
+                raise err
+            # otherwise keep using the last good copy (possibly stale) and try again next round
         self._build(json.loads(self.cache.read_text()))
         self.loaded_at = time.time()
 

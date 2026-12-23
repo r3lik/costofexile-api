@@ -84,3 +84,32 @@ def test_shared_prices_last_a_day(tmp_path):
     c.db.execute("update contrib set at=?", (time.time() - 25 * 3600,)); c.db.commit()
     assert c.get("k" * 24, "L") is None              # 25 h old: expired
     assert c.prune() == 1
+
+
+def test_stat_list_falls_back_to_mirror_then_stale_copy(tmp_path, monkeypatch):
+    import json as _j, os as _os, httpx
+    from app.stats import StatIndex
+    sample = (Path(__file__).parent / "stats_sample.json").read_text()
+    calls = []
+
+    class R:
+        def __init__(self, code, text): self.status_code, self.text = code, text
+        def raise_for_status(self):
+            if self.status_code >= 400: raise httpx.HTTPStatusError("403", request=None, response=None)
+        def json(self): return _j.loads(self.text)
+
+    def fake_get(url, **kw):
+        calls.append(url)
+        return R(403, "{}") if "pathofexile" in url else R(200, sample)
+
+    monkeypatch.setenv("COST_STATS_MIRRORS", "https://mirror.example/stats.json")
+    monkeypatch.setattr(httpx, "get", fake_get)
+    idx = StatIndex(tmp_path / "stats.json", "test")
+    idx.load()
+    assert calls == [calls[0], "https://mirror.example/stats.json"] and "pathofexile" in calls[0]
+    assert idx.by_kind
+    # every source down: keep serving the last good (stale) copy instead of failing
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: R(503, "{}"))
+    _os.utime(tmp_path / "stats.json", (0, 0))
+    idx.load()
+    assert idx.by_kind
