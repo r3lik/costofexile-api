@@ -2,6 +2,7 @@
 
   GET  /healthz, /readyz         liveness / readiness for Kubernetes
   POST /v1/query                 item -> official trade search (strict + loose) + fingerprint + cached price
+  POST /v1/query/batch           same for up to 30 items (a whole character) in one call
   GET  /v1/prices/{key}          shared price for a fingerprint, if anyone contributed one recently
   POST /v1/prices                contribute asking prices seen in your own trade search
 
@@ -57,6 +58,11 @@ class Item(BaseModel):
 class QueryIn(BaseModel):
     league: str = Field(max_length=60)
     item: Item
+
+
+class BatchIn(BaseModel):
+    league: str = Field(max_length=60)
+    items: list[Item] = Field(min_length=1, max_length=30)
 
 
 class PricesIn(BaseModel):
@@ -121,12 +127,29 @@ def query(body: QueryIn, req: Request):
             "cached": prices.get(key, body.league)}
 
 
+@app.post("/v1/query/batch")
+def query_batch(body: BatchIn, req: Request):
+    """One call for a whole character: a search + cached price for every item, in order."""
+    limit(req, 20, 60)
+    if not stats.by_kind:
+        raise HTTPException(503, "Stat list not loaded yet.")
+    out = []
+    for it in body.items:
+        q = build_query(it.model_dump(), stats)
+        key = fingerprint(it.base, q["matched"])
+        out.append({"key": key, "matched": len(q["matched"]), "unmatched": q["unmatched"],
+                    "strict": q["strict"], "loose": q["loose"], "url": trade_url(body.league, q["strict"]),
+                    "cached": prices.get(key, body.league)})
+    return {"items": out}
+
+
 @app.get("/v1/prices/{key}")
-def get_price(key: str, league: str, req: Request):
+def get_price(key: str, league: str, req: Request, resp: Response):
     limit(req, 120, 60)
     hit = prices.get(key, league)
     if not hit:
         raise HTTPException(404, "No recent price for this item.")
+    resp.headers["Cache-Control"] = "public, max-age=300"  # Cloudflare's edge may answer repeats for 5 min
     return hit
 
 

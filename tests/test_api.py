@@ -61,3 +61,13 @@ def test_shared_prices_take_median_of_contributors(client):
 def test_rate_limit(client):
     codes = [client.get("/v1/prices/" + "x" * 24, params={"league": "L"}).status_code for _ in range(125)]
     assert 429 in codes
+
+
+def test_batch_returns_one_entry_per_item_with_cache(client):
+    key = client.post("/v1/query", json={"league": "L", "item": CROSSBOW}).json()["key"]
+    client.post("/v1/prices", json={"key": key, "league": "L", "prices": [3, 3.2]}, headers={"cf-connecting-ip": "visitor-a"})
+    ring = {"base": "Iron Ring", "rarity": "rare", "mods": ["+42 to maximum Life"]}
+    r = client.post("/v1/query/batch", json={"league": "L", "items": [CROSSBOW, ring]}).json()["items"]
+    assert len(r) == 2
+    assert r[0]["key"] == key and r[0]["cached"]["div"] == pytest.approx(3.1)
+    assert r[1]["cached"] is None and r[1]["matched"] == 1
