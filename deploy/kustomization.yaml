@@ -14,4 +14,4 @@ images:
   # bump this after each image build (CI prints the digest); pinning by digest means the cluster
   # runs exactly the image that was tested, even if the tag is moved later
   - name: ghcr.io/r3lik/costofexile-api
-    newTag: 7032ddf   # built on the Mac and imported (no registry yet); CI takes over once the repo exists
+    newTag: 18704c8   # built on the Mac and imported (no registry yet); CI takes over once the repo exists
