@@ -1,0 +1,17 @@
+# Kustomize: bundles the files above and puts them all in the costofexile namespace.
+# Apply everything with:   kubectl apply -k deploy/
+# Preview without changing anything:   kubectl diff -k deploy/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: costofexile
+resources:
+  - namespace.yaml
+  - pvc.yaml
+  - api.yaml
+  - cloudflared.yaml
+  - networkpolicy.yaml
+images:
+  # bump this after each image build (CI prints the digest); pinning by digest means the cluster
+  # runs exactly the image that was tested, even if the tag is moved later
+  - name: ghcr.io/r3lik/costofexile-api
+    newTag: latest

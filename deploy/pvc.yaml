@@ -1,0 +1,13 @@
+# PersistentVolumeClaim: 1 GiB of disk that survives pod restarts. Holds the cached stat list
+# (stats.json) and the shared price cache (prices.sqlite). "local-path" = a folder on the node's
+# disk, provided by k3s; ReadWriteOnce = one pod mounts it at a time (fine: we run one replica).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: api-data
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 1Gi

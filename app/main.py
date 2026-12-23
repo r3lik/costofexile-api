@@ -1,0 +1,149 @@
+"""CostofExile API.
+
+  GET  /healthz, /readyz         liveness / readiness for Kubernetes
+  POST /v1/query                 item -> official trade search (strict + loose) + fingerprint + cached price
+  GET  /v1/prices/{key}          shared price for a fingerprint, if anyone contributed one recently
+  POST /v1/prices                contribute asking prices seen in your own trade search
+
+This server never logs in to GGG and never runs trade searches. It only reads the public, static
+stat list (once a day) and stores prices that users' browsers send it.
+"""
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+import hashlib
+import json
+import math
+import os
+import time
+from collections import defaultdict, deque
+from pathlib import Path
+from typing import Optional
+from urllib.parse import quote
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+from .cache import PriceCache
+from .stats import StatIndex, build_query
+
+DATA = Path(os.environ.get("COST_DATA", "/data"))
+UA = os.environ.get("COST_UA", "CostofExile/0.1 (+https://costofexile.gg)")
+SALT = os.environ.get("COST_SALT", "dev-salt")
+ORIGINS = os.environ.get("COST_ORIGINS", "https://costofexile.gg,https://www.costofexile.gg").split(",")
+
+@asynccontextmanager
+async def lifespan(_app):
+    task = asyncio.create_task(upkeep())   # stat list refresh + cache pruning, hourly
+    yield
+    task.cancel()
+
+
+app = FastAPI(title="CostofExile API", docs_url=None, redoc_url=None, lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
+stats = StatIndex(DATA / "stats.json", UA)
+prices = PriceCache(DATA / "prices.sqlite")
+
+
+class Item(BaseModel):
+    base: str = Field(max_length=80)
+    rarity: str = Field(default="rare", max_length=10)
+    name: Optional[str] = Field(default=None, max_length=80)
+    mods: list[str] = Field(default_factory=list, max_length=20)
+
+
+class QueryIn(BaseModel):
+    league: str = Field(max_length=60)
+    item: Item
+
+
+class PricesIn(BaseModel):
+    key: str = Field(min_length=16, max_length=40)
+    league: str = Field(max_length=60)
+    prices: list[float] = Field(min_length=1, max_length=40)  # asking prices in Divine Orbs
+
+
+# --- per-visitor rate limit (in memory; one replica) -------------------------------------
+HITS: dict[str, deque] = defaultdict(deque)
+
+
+def client_ip(req: Request) -> str:
+    # behind Cloudflare Tunnel the visitor's address arrives in CF-Connecting-IP
+    return req.headers.get("cf-connecting-ip") or (req.client.host if req.client else "?")
+
+
+def limit(req: Request, n: int, per: float) -> None:
+    q, now = HITS[f"{req.url.path}|{client_ip(req)}"], time.time()
+    while q and q[0] < now - per:
+        q.popleft()
+    if len(q) >= n:
+        raise HTTPException(429, "Slow down a little.", headers={"Retry-After": str(int(per))})
+    q.append(now)
+
+
+def fingerprint(base: str, matched: list[dict]) -> str:
+    """Similar items share a key: same base, same stats, values in ~10% buckets."""
+    parts = sorted(f'{m["ids"][0]}:{round(math.log(m["value"]) / math.log(1.1)) if m["value"] else 0}' for m in matched)
+    return hashlib.sha1((base + "|" + ",".join(parts)).encode()).hexdigest()[:24]
+
+
+def trade_url(league: str, q: dict) -> str:
+    return f"https://www.pathofexile.com/trade2/search/poe2/{quote(league)}?q={quote(json.dumps(q, separators=(',', ':')))}"
+
+
+# --- routes ----------------------------------------------------------------------------------
+@app.get("/healthz")
+def healthz():
+    """Liveness: the process is up. Kubernetes restarts the pod if this stops answering."""
+    return {"ok": True}
+
+
+@app.get("/readyz")
+def readyz():
+    """Readiness: only take traffic once the stat list is loaded."""
+    if not stats.by_kind:
+        raise HTTPException(503, "loading stat list")
+    return {"ok": True, "stats_age_s": int(time.time() - stats.loaded_at)}
+
+
+@app.post("/v1/query")
+def query(body: QueryIn, req: Request):
+    limit(req, 60, 60)
+    if not stats.by_kind:
+        raise HTTPException(503, "Stat list not loaded yet.")
+    q = build_query(body.item.model_dump(), stats)
+    key = fingerprint(body.item.base, q["matched"])
+    return {"key": key, "matched": [m["line"] for m in q["matched"]], "unmatched": q["unmatched"],
+            "strict": q["strict"], "loose": q["loose"],
+            "url": {"strict": trade_url(body.league, q["strict"]), "loose": trade_url(body.league, q["loose"])},
+            "cached": prices.get(key, body.league)}
+
+
+@app.get("/v1/prices/{key}")
+def get_price(key: str, league: str, req: Request):
+    limit(req, 120, 60)
+    hit = prices.get(key, league)
+    if not hit:
+        raise HTTPException(404, "No recent price for this item.")
+    return hit
+
+
+@app.post("/v1/prices", status_code=204)
+def add_price(body: PricesIn, req: Request):
+    limit(req, 30, 60)
+    prices.add(body.key, body.league, PriceCache.who(client_ip(req), SALT), body.prices)
+    return Response(status_code=204)
+
+
+# --- background upkeep -------------------------------------------------------------------------
+async def upkeep():
+    while True:
+        try:
+            await asyncio.to_thread(stats.load)   # refreshes from GGG only when the file is a day old
+            await asyncio.to_thread(prices.prune)
+        except Exception as e:  # keep serving with what we have; retry next round
+            print("upkeep:", repr(e), flush=True)
+        await asyncio.sleep(3600)
+

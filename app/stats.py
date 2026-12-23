@@ -1,0 +1,93 @@
+"""Turn item mod text into official trade-site stat filters.
+
+The trade site describes every searchable mod by an id ("explicit.stat_3299347043") and a text
+template ("# to maximum Life"). GGG serves that list as static data (no login, cached 4 h), so we
+download it once a day and match each mod line of an item against the templates.
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+from pathlib import Path
+
+import httpx
+
+STATS_URL = "https://www.pathofexile.com/api/trade2/data/stats"
+NUM = re.compile(r"[+-]?\d+(?:\.\d+)?")
+# which stat groups an item line can belong to, by the prefix our importer puts on it
+KIND = {"Fractured: ": "fractured", "Desecrated: ": "desecrated"}
+
+
+def template(line: str) -> tuple[str, list[float]]:
+    """'+109 to Accuracy Rating' -> ('# to Accuracy Rating', [109.0])"""
+    nums = [float(n) for n in NUM.findall(line)]
+    text = NUM.sub("#", line).replace("+#", "#").strip()
+    return text, nums
+
+
+class StatIndex:
+    def __init__(self, cache: Path, user_agent: str, max_age: int = 86400):
+        self.cache, self.ua, self.max_age = cache, user_agent, max_age
+        self.by_kind: dict[str, dict[str, list[str]]] = {}
+        self.loaded_at = 0.0
+
+    def _build(self, data: dict) -> None:
+        # one text can map to several ids (e.g. a global and a weapon-local "Critical Hit Chance");
+        # we keep them all and let the search accept any of them
+        idx: dict[str, dict[str, list[str]]] = {}
+        for group in data["result"]:
+            for e in group["entries"]:
+                ids = idx.setdefault(e["type"], {}).setdefault(e["text"], [])
+                if e["id"] not in ids:
+                    ids.append(e["id"])
+        self.by_kind = idx
+
+    def load(self, force: bool = False) -> None:
+        fresh = self.cache.exists() and time.time() - self.cache.stat().st_mtime < self.max_age
+        if not fresh or force:
+            r = httpx.get(STATS_URL, headers={"User-Agent": self.ua}, timeout=30)
+            r.raise_for_status()
+            self.cache.parent.mkdir(parents=True, exist_ok=True)
+            self.cache.write_text(r.text)
+        self._build(json.loads(self.cache.read_text()))
+        self.loaded_at = time.time()
+
+    def match(self, line: str) -> dict | None:
+        kind = "explicit"
+        for prefix, k in KIND.items():
+            if line.startswith(prefix):
+                line, kind = line[len(prefix):], k
+        text, nums = template(line)
+        for k in (kind, "explicit") if kind != "explicit" else ("explicit",):
+            ids = self.by_kind.get(k, {}).get(text)
+            if ids:
+                value = sum(nums) / len(nums) if nums else None
+                return {"line": line, "ids": ids, "kind": k, "value": value}
+        return None
+
+
+def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int = 6) -> dict:
+    """Search for items like this one: same base, its best mods at >= 80% of its rolls.
+
+    Returns a strict query (all mods required) and a loose one (all but two), because a perfect
+    match often has zero listings. The caller tries strict first and falls back to loose.
+    """
+    matched, unmatched = [], []
+    for line in item.get("mods", []):
+        m = index.match(line)
+        (matched if m else unmatched).append(m or line)
+    picked = matched[:max_mods]
+    val = lambda m: {"value": {"min": round(m["value"] * roll, 2)}} if m["value"] else {}
+    single = [{"id": m["ids"][0], **val(m)} for m in picked if len(m["ids"]) == 1]
+    either = [{"type": "count", "value": {"min": 1}, "filters": [{"id": i, **val(m)} for i in m["ids"]]}
+              for m in picked if len(m["ids"]) > 1]
+    base = {
+        "status": {"option": "securable"},  # "Instant Buyout" listings only: the asking price is real
+        "type": item["base"],
+        "filters": {"type_filters": {"filters": {"rarity": {"option": "nonunique"}}}},
+    }
+    strict = {"query": {**base, "stats": [{"type": "and", "filters": single}, *either]}, "sort": {"price": "asc"}}
+    need = max(1, len(single) - 2)
+    loose = {"query": {**base, "stats": [{"type": "count", "value": {"min": need}, "filters": single}]}, "sort": {"price": "asc"}}
+    return {"strict": strict, "loose": loose, "matched": picked, "unmatched": unmatched}

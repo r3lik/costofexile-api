@@ -1,0 +1,58 @@
+# NetworkPolicies: a firewall between pods. Start from "nothing talks to anything", then open
+# exactly what's needed. This is what keeps CostofExile from ever reaching the trading pods.
+# k3s pod addresses are 10.42.0.0/16 and service addresses 10.43.0.0/16.
+
+# 1) Default: no traffic in or out of any pod in this namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# 2) Every pod may ask the cluster DNS (CoreDNS in kube-system) to look up names.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+---
+# 3) The API accepts connections only from cloudflared, on its app port.
+#    It may call out to the public internet on HTTPS (GGG's static stat list), but not to any
+#    address inside the cluster.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api
+spec:
+  podSelector: {matchLabels: {app: api}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: cloudflared}}}]
+      ports: [{protocol: TCP, port: 8080}]
+  egress:
+    - to: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.42.0.0/16, 10.43.0.0/16]}}]
+      ports: [{protocol: TCP, port: 443}]
+---
+# 4) cloudflared may reach Cloudflare (outbound only, ports 443 and 7844) and the API pod.
+#    Nothing may connect to cloudflared.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cloudflared
+spec:
+  podSelector: {matchLabels: {app: cloudflared}}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.42.0.0/16, 10.43.0.0/16]}}]
+      ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 7844}, {protocol: UDP, port: 7844}]
+    - to: [{podSelector: {matchLabels: {app: api}}}]
+      ports: [{protocol: TCP, port: 8080}]

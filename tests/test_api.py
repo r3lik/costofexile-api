@@ -1,0 +1,63 @@
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+FIXTURE = Path(__file__).parent / "stats_sample.json"
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    shutil.copy(FIXTURE, tmp_path / "stats.json")
+    os.utime(tmp_path / "stats.json")  # fresh: no download from GGG during tests
+    monkeypatch.setenv("COST_DATA", str(tmp_path))
+    monkeypatch.setenv("COST_ORIGINS", "http://localhost")
+    for m in [m for m in sys.modules if m.startswith("app")]:
+        del sys.modules[m]
+    from fastapi.testclient import TestClient
+    import app.main as main
+    main.stats.load()
+    return TestClient(main.app)
+
+
+CROSSBOW = {"base": "Piercing Crossbow", "rarity": "rare", "mods": [
+    "Fractured: 13% increased Critical Hit Chance", "106% increased Physical Damage", "+109 to Accuracy Rating",
+    "19% increased Attack Speed", "+3 to Level of all Projectile Skills", "Desecrated: Adds 6 to 89 Lightning Damage"]}
+
+
+def test_query_matches_all_crossbow_mods(client):
+    r = client.post("/v1/query", json={"league": "Conquerors of Wraeclast", "item": CROSSBOW}).json()
+    assert r["unmatched"] == []
+    assert len(r["matched"]) == 6
+    stats = r["strict"]["query"]["stats"]
+    ids = {f["id"] for g in stats for f in g["filters"]}
+    assert "explicit.stat_1509134228" in ids  # increased Physical Damage
+    phys = next(f for g in stats for f in g["filters"] if f["id"] == "explicit.stat_1509134228")
+    assert phys["value"]["min"] == pytest.approx(84.8)  # 80% of 106
+    assert r["strict"]["query"]["status"]["option"] == "securable"
+    assert r["url"]["strict"].startswith("https://www.pathofexile.com/trade2/search/poe2/Conquerors%20of%20Wraeclast?q=")
+
+
+def test_similar_items_share_a_key(client):
+    a = client.post("/v1/query", json={"league": "L", "item": CROSSBOW}).json()["key"]
+    tweaked = {**CROSSBOW, "mods": [m.replace("106%", "108%") for m in CROSSBOW["mods"]]}
+    b = client.post("/v1/query", json={"league": "L", "item": tweaked}).json()["key"]
+    assert a == b
+
+
+def test_shared_prices_take_median_of_contributors(client):
+    key = client.post("/v1/query", json={"league": "L", "item": CROSSBOW}).json()["key"]
+    for ip, ps in [("visitor-a", [2, 2.2, 2.4]), ("visitor-b", [2.5, 3]), ("visitor-c", [900])]:
+        assert client.post("/v1/prices", json={"key": key, "league": "L", "prices": ps}, headers={"cf-connecting-ip": ip}).status_code == 204
+    got = client.get(f"/v1/prices/{key}", params={"league": "L"}).json()
+    assert got["contributors"] == 3
+    assert got["div"] == pytest.approx(2.75)  # one absurd contributor (900) doesn't drag it
+
+
+def test_rate_limit(client):
+    codes = [client.get("/v1/prices/" + "x" * 24, params={"league": "L"}).status_code for _ in range(125)]
+    assert 429 in codes

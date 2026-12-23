@@ -1,0 +1,10 @@
+# Namespace: a separate "room" in the cluster for CostofExile, apart from the trading stack (chkm8).
+# The pod-security labels make Kubernetes refuse any pod here that runs as root, mounts host
+# folders or asks for extra Linux powers ("restricted" is the strictest built-in profile).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: costofexile
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest

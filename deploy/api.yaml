@@ -1,0 +1,64 @@
+# Deployment: tells Kubernetes "keep one copy of the API container running". If it crashes or the
+# node reboots, Kubernetes starts it again.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  labels: {app: api}
+spec:
+  replicas: 1                     # one copy: the price cache is a single SQLite file
+  strategy: {type: Recreate}      # stop the old pod before starting the new one (the disk is one-at-a-time)
+  selector:
+    matchLabels: {app: api}
+  template:
+    metadata:
+      labels: {app: api}
+    spec:
+      automountServiceAccountToken: false   # the app never talks to the Kubernetes API, so give it no credentials
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001                       # files on the volume belong to the app user
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: api
+          image: ghcr.io/r3lik/costofexile-api:latest   # kustomization.yaml pins the exact version
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            - {name: COST_DATA, value: /data}
+            - {name: COST_ORIGINS, value: "https://costofexile.gg,https://www.costofexile.gg"}
+            - {name: COST_UA, value: "CostofExile/0.1 (+https://costofexile.gg)"}
+            - name: COST_SALT                # random string used to hash visitor IPs; lives in a Secret, not in git
+              valueFrom: {secretKeyRef: {name: api-secrets, key: salt}}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true     # the container can only write to /data and /tmp
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}   # what the scheduler reserves
+            limits: {cpu: 300m, memory: 256Mi}   # hard ceiling: it can never starve the trading pods
+          readinessProbe:                        # don't send traffic until the stat list is loaded
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 10
+          livenessProbe:                         # restart the container if it stops answering
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 30
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: api-data}
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+---
+# Service: a stable in-cluster name ("api.costofexile.svc") for the pod, whatever its IP.
+# ClusterIP = reachable only inside the cluster; the outside world comes in through cloudflared.
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+spec:
+  selector: {app: api}
+  ports: [{name: http, port: 80, targetPort: http}]

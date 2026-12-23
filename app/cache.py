@@ -1,0 +1,60 @@
+"""Shared price cache: comparable-listing results contributed by users' own trade searches.
+
+Nobody's login touches this server. A user's browser runs a trade search under their own account,
+then sends us only the asking prices it saw (in Divine Orbs) for one item fingerprint. We store
+each contribution and answer with the median across contributors, so the next person pricing a
+similar item doesn't need to search at all. Fewer searches for everyone, GGG included.
+"""
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+import statistics
+import time
+from pathlib import Path
+
+SCHEMA = """
+create table if not exists contrib (
+  key text not null, league text not null, who text not null, at real not null,
+  prices text not null, primary key (key, league, who)
+);
+create index if not exists contrib_at on contrib(at);
+"""
+
+
+class PriceCache:
+    def __init__(self, path: Path, ttl: int = 3600 * 6):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.executescript(SCHEMA)
+        self.ttl = ttl
+
+    @staticmethod
+    def who(ip: str, salt: str) -> str:
+        # store a salted hash, never the IP: enough to count distinct contributors
+        return hashlib.sha256((salt + ip).encode()).hexdigest()[:16]
+
+    def add(self, key: str, league: str, who: str, prices: list[float]) -> None:
+        clean = sorted(p for p in prices if 0 < p < 100000)[:40]
+        if not clean:
+            return
+        self.db.execute("insert or replace into contrib values (?,?,?,?,?)",
+                        (key, league, who, time.time(), ",".join(f"{p:.4f}" for p in clean)))
+        self.db.commit()
+
+    def get(self, key: str, league: str) -> dict | None:
+        rows = self.db.execute("select prices, at from contrib where key=? and league=? and at>?",
+                               (key, league, time.time() - self.ttl)).fetchall()
+        if not rows:
+            return None
+        # each contributor's own median, then the median of those: one bad actor can't drag it far
+        per = [statistics.median(float(x) for x in p.split(",")) for p, _ in rows]
+        listings = sum(len(p.split(",")) for p, _ in rows)
+        return {"div": statistics.median(per), "contributors": len(rows), "listings": listings,
+                "spread": (max(per) - min(per)) / statistics.median(per) if len(per) > 1 else None,
+                "updated": max(at for _, at in rows)}
+
+    def prune(self) -> int:
+        cur = self.db.execute("delete from contrib where at<?", (time.time() - self.ttl,))
+        self.db.commit()
+        return cur.rowcount
