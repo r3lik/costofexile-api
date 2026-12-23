@@ -20,7 +20,7 @@ counted by a salted hash) and the access log is off.
 |---|---|
 | `GET /healthz`, `GET /readyz` | liveness, readiness (ready once the stat list is loaded) |
 | `POST /v1/query` | `{league, item: {base, rarity, mods[]}}` -> `{key, strict, loose, url, matched, unmatched, cached}` |
-| `GET /v1/prices/{key}?league=` | shared price, 404 if none in the last 6 h |
+| `GET /v1/prices/{key}?league=` | shared price, 404 if none in the last 24 h (`COST_TTL_H`) |
 | `POST /v1/prices` | `{key, league, prices: [divine...]}` |
 
 ## Run locally

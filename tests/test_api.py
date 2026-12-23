@@ -71,3 +71,16 @@ def test_batch_returns_one_entry_per_item_with_cache(client):
     assert len(r) == 2
     assert r[0]["key"] == key and r[0]["cached"]["div"] == pytest.approx(3.1)
     assert r[1]["cached"] is None and r[1]["matched"] == 1
+
+
+def test_shared_prices_last_a_day(tmp_path):
+    import time
+    from app.cache import PriceCache
+    c = PriceCache(tmp_path / "p.sqlite")
+    c.add("k" * 24, "L", "a", [2.0])
+    assert c.get("k" * 24, "L")["div"] == 2.0
+    c.db.execute("update contrib set at=?", (time.time() - 23 * 3600,)); c.db.commit()
+    assert c.get("k" * 24, "L") is not None          # 23 h old: still served
+    c.db.execute("update contrib set at=?", (time.time() - 25 * 3600,)); c.db.commit()
+    assert c.get("k" * 24, "L") is None              # 25 h old: expired
+    assert c.prune() == 1

@@ -2,7 +2,7 @@
 
 Nobody's login touches this server. A user's browser runs a trade search under their own account,
 then sends us only the asking prices it saw (in Divine Orbs) for one item fingerprint. We store
-each contribution and answer with the median across contributors, so the next person pricing a
+each contribution for 24 hours and answer with the median across contributors, so the next person pricing a
 similar item doesn't need to search at all. Fewer searches for everyone, GGG included.
 """
 from __future__ import annotations
@@ -23,7 +23,7 @@ create index if not exists contrib_at on contrib(at);
 
 
 class PriceCache:
-    def __init__(self, path: Path, ttl: int = 3600 * 6):
+    def __init__(self, path: Path, ttl: int = 3600 * 24):
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.executescript(SCHEMA)

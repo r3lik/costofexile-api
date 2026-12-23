@@ -45,7 +45,7 @@ async def lifespan(_app):
 app = FastAPI(title="CostofExile API", docs_url=None, redoc_url=None, lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
 stats = StatIndex(DATA / "stats.json", UA)
-prices = PriceCache(DATA / "prices.sqlite")
+prices = PriceCache(DATA / "prices.sqlite", ttl=int(float(os.environ.get("COST_TTL_H", "24")) * 3600))
 
 
 class Item(BaseModel):
@@ -148,7 +148,7 @@ def get_price(key: str, league: str, req: Request, resp: Response):
     limit(req, 120, 60)
     hit = prices.get(key, league)
     if not hit:
-        raise HTTPException(404, "No recent price for this item.")
+        raise HTTPException(404, "No price for this item in the last day.")
     resp.headers["Cache-Control"] = "public, max-age=300"  # Cloudflare's edge may answer repeats for 5 min
     return hit
 
