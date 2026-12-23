@@ -1,6 +1,6 @@
 # costofexile-api
 
-Backend for [costofexile.gg](https://costofexile.gg), a Path of Exile 2 gear-price site. Not affiliated with
+Backend for [costofexile.com](https://costofexile.com), a Path of Exile 2 gear-price site. Not affiliated with
 or endorsed by Grinding Gear Games.
 
 It does two things:
@@ -45,4 +45,4 @@ kubectl diff -k deploy/      # preview
 kubectl apply -k deploy/
 ```
 
-In the Cloudflare dashboard, the tunnel routes `api.costofexile.gg` to `http://api.costofexile.svc.cluster.local`.
+In the Cloudflare dashboard, the tunnel routes `api.costofexile.com` to `http://api.costofexile.svc.cluster.local`.

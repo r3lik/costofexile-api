@@ -1,0 +1,55 @@
+# Public route: api.costofexile.com -> the API Service. Traefik (k3s's built-in router) terminates HTTPS with a
+# Let's Encrypt certificate (resolver "le", set cluster-wide) and passes the visitor's real IP in X-Real-IP.
+# Port 80 only redirects to HTTPS.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: to-https
+spec:
+  redirectScheme: {scheme: https, permanent: true}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: headers
+spec:
+  headers:
+    stsSeconds: 31536000
+    contentTypeNosniff: true
+    referrerPolicy: no-referrer
+    customResponseHeaders:
+      X-Robots-Tag: "noindex, nofollow"
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: body-limit           # no request bigger than 64 KB reaches the app
+spec:
+  buffering:
+    maxRequestBodyBytes: 65536
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: api-http
+spec:
+  entryPoints: [web]
+  routes:
+    - match: Host(`api.costofexile.com`)
+      kind: Rule
+      middlewares: [{name: to-https}]
+      services: [{name: api, port: 80}]
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: api
+spec:
+  entryPoints: [websecure]
+  routes:
+    - match: Host(`api.costofexile.com`)
+      kind: Rule
+      middlewares: [{name: headers}, {name: body-limit}]
+      services: [{name: api, port: 80}]
+  tls:
+    certResolver: le

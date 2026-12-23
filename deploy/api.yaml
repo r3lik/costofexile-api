@@ -26,8 +26,8 @@ spec:
           ports: [{name: http, containerPort: 8080}]
           env:
             - {name: COST_DATA, value: /data}
-            - {name: COST_ORIGINS, value: "https://costofexile.gg,https://www.costofexile.gg"}
-            - {name: COST_UA, value: "CostofExile/0.1 (+https://costofexile.gg)"}
+            - {name: COST_ORIGINS, value: "https://costofexile.com,https://www.costofexile.com"}
+            - {name: COST_UA, value: "CostofExile/0.1 (+https://costofexile.com)"}
             - name: COST_SALT                # random string used to hash visitor IPs; lives in a Secret, not in git
               valueFrom: {secretKeyRef: {name: api-secrets, key: salt}}
           volumeMounts:
@@ -54,7 +54,7 @@ spec:
           emptyDir: {sizeLimit: 64Mi}
 ---
 # Service: a stable in-cluster name ("api.costofexile.svc") for the pod, whatever its IP.
-# ClusterIP = reachable only inside the cluster; the outside world comes in through cloudflared.
+# ClusterIP = reachable only inside the cluster; the outside world comes in through Traefik (ingress.yaml).
 apiVersion: v1
 kind: Service
 metadata:

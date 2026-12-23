@@ -31,9 +31,9 @@ from .cache import PriceCache
 from .stats import StatIndex, build_query
 
 DATA = Path(os.environ.get("COST_DATA", "/data"))
-UA = os.environ.get("COST_UA", "CostofExile/0.1 (+https://costofexile.gg)")
+UA = os.environ.get("COST_UA", "CostofExile/0.1 (+https://costofexile.com)")
 SALT = os.environ.get("COST_SALT", "dev-salt")
-ORIGINS = os.environ.get("COST_ORIGINS", "https://costofexile.gg,https://www.costofexile.gg").split(",")
+ORIGINS = os.environ.get("COST_ORIGINS", "https://costofexile.com,https://www.costofexile.com").split(",")
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -76,8 +76,12 @@ HITS: dict[str, deque] = defaultdict(deque)
 
 
 def client_ip(req: Request) -> str:
-    # behind Cloudflare Tunnel the visitor's address arrives in CF-Connecting-IP
-    return req.headers.get("cf-connecting-ip") or (req.client.host if req.client else "?")
+    # Traefik overwrites X-Real-IP with the address that actually connected, so a visitor can't fake it.
+    # Only trust it when the request really came through Traefik (a pod address), not straight to the pod.
+    peer = req.client.host if req.client else "?"
+    if peer.startswith("10.42.") or peer in ("127.0.0.1", "testclient"):
+        return req.headers.get("x-real-ip") or peer
+    return peer
 
 
 def limit(req: Request, n: int, per: float) -> None:

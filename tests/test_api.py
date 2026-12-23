@@ -52,7 +52,7 @@ def test_similar_items_share_a_key(client):
 def test_shared_prices_take_median_of_contributors(client):
     key = client.post("/v1/query", json={"league": "L", "item": CROSSBOW}).json()["key"]
     for ip, ps in [("visitor-a", [2, 2.2, 2.4]), ("visitor-b", [2.5, 3]), ("visitor-c", [900])]:
-        assert client.post("/v1/prices", json={"key": key, "league": "L", "prices": ps}, headers={"cf-connecting-ip": ip}).status_code == 204
+        assert client.post("/v1/prices", json={"key": key, "league": "L", "prices": ps}, headers={"x-real-ip": ip}).status_code == 204
     got = client.get(f"/v1/prices/{key}", params={"league": "L"}).json()
     assert got["contributors"] == 3
     assert got["div"] == pytest.approx(2.75)  # one absurd contributor (900) doesn't drag it
@@ -65,7 +65,7 @@ def test_rate_limit(client):
 
 def test_batch_returns_one_entry_per_item_with_cache(client):
     key = client.post("/v1/query", json={"league": "L", "item": CROSSBOW}).json()["key"]
-    client.post("/v1/prices", json={"key": key, "league": "L", "prices": [3, 3.2]}, headers={"cf-connecting-ip": "visitor-a"})
+    client.post("/v1/prices", json={"key": key, "league": "L", "prices": [3, 3.2]}, headers={"x-real-ip": "visitor-a"})
     ring = {"base": "Iron Ring", "rarity": "rare", "mods": ["+42 to maximum Life"]}
     r = client.post("/v1/query/batch", json={"league": "L", "items": [CROSSBOW, ring]}).json()["items"]
     assert len(r) == 2

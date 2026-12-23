@@ -8,7 +8,7 @@ resources:
   - namespace.yaml
   - pvc.yaml
   - api.yaml
-  - cloudflared.yaml
+  - ingress.yaml
   - networkpolicy.yaml
 images:
   # bump this after each image build (CI prints the digest); pinning by digest means the cluster
