@@ -1,0 +1,6 @@
+# dev.costofexile.com: password-protected preview of the website's `dev` branch (see README.md).
+# kubectl apply -k deploy-dev/      (Secret "dev-auth" first, see README)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: costofexile-dev
+resources: [namespace.yaml, site.yaml, ingress.yaml, networkpolicy.yaml]

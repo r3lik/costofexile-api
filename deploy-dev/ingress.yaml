@@ -1,0 +1,43 @@
+# dev.costofexile.com: HTTPS (Let's Encrypt) + username/password check in Traefik before anything reaches nginx.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: login
+spec:
+  basicAuth:
+    secret: dev-auth           # key "users": htpasswd lines (see README); created by hand, not in git
+    realm: CostofExile dev
+    removeHeader: true         # don't pass the password on to nginx
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: to-https
+spec:
+  redirectScheme: {scheme: https, permanent: true}
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: dev-http
+spec:
+  entryPoints: [web]
+  routes:
+    - match: Host(`dev.costofexile.com`)
+      kind: Rule
+      middlewares: [{name: to-https}]
+      services: [{name: site, port: 80}]
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: dev
+spec:
+  entryPoints: [websecure]
+  routes:
+    - match: Host(`dev.costofexile.com`)
+      kind: Rule
+      middlewares: [{name: login}]
+      services: [{name: site, port: 80}]
+  tls:
+    certResolver: le

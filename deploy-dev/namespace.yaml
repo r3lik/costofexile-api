@@ -1,0 +1,8 @@
+# Own namespace, strictest pod security, separate from the API and the analytics.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: costofexile-dev
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted

@@ -26,7 +26,7 @@ spec:
           ports: [{name: http, containerPort: 8080}]
           env:
             - {name: COST_DATA, value: /data}
-            - {name: COST_ORIGINS, value: "https://costofexile.com,https://www.costofexile.com"}
+            - {name: COST_ORIGINS, value: "https://costofexile.com,https://www.costofexile.com,https://dev.costofexile.com"}
             - {name: COST_UA, value: "CostofExile/0.1 (+https://costofexile.com)"}
             # GGG answers 403 to this datacenter's IPs; the site's hourly GitHub job publishes a copy
             - {name: COST_STATS_MIRRORS, value: "https://costofexile.com/data/stats.json"}
