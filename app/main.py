@@ -6,7 +6,8 @@
   GET  /v1/prices/{key}          shared price for a fingerprint, if anyone contributed one recently
   POST /v1/prices                contribute asking prices seen in your own trade search
   POST /v1/share                 store a shared character (compressed text from the site) -> short id
-  GET  /v1/share/{id}            fetch it back (links last a year)
+  GET  /v1/share/{id}            fetch it back (links last a year) + its view count
+  POST /v1/share/{id}/view       count a view (once a day per visitor)
 
 This server never logs in to GGG and never runs trade searches. It only reads the public, static
 stat list (once a day) and stores prices that users' browsers send it.
@@ -189,11 +190,34 @@ def add_share(body: ShareIn, req: Request):
 @app.get("/v1/share/{sid}")
 def get_share(sid: str, req: Request, resp: Response):
     limit(req, 60, 60)
-    payload = shares.get(sid)
-    if not payload:
+    hit = shares.get(sid)
+    if not hit:
         raise HTTPException(404, "This share link doesn't exist or has expired.")
-    resp.headers["Cache-Control"] = "public, max-age=86400"  # a shared character never changes
-    return {"payload": payload}
+    resp.headers["Cache-Control"] = "no-store"  # the view count changes
+    return {"payload": hit[0], "views": hit[1]}
+
+
+SEEN: dict[str, float] = {}  # salted visitor hash + link id -> when we last counted them (memory only)
+
+
+@app.post("/v1/share/{sid}/view")
+def view_share(sid: str, req: Request):
+    """One view per visitor per link per day; repeats return the count without adding to it."""
+    limit(req, 60, 60)
+    now, k = time.time(), PriceCache.who(client_ip(req), SALT) + "|" + sid
+    if len(SEEN) > 100_000:
+        for x in [x for x, t in SEEN.items() if t < now - 86400]:
+            SEEN.pop(x, None)
+    if now - SEEN.get(k, 0) < 86400:
+        hit = shares.get(sid)
+        if not hit:
+            raise HTTPException(404, "This share link doesn't exist or has expired.")
+        return {"views": hit[1]}
+    views = shares.view(sid)
+    if views is None:
+        raise HTTPException(404, "This share link doesn't exist or has expired.")
+    SEEN[k] = now
+    return {"views": views}
 
 
 # --- background upkeep -------------------------------------------------------------------------

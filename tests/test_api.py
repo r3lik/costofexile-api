@@ -131,6 +131,9 @@ def test_share_round_trip_and_dedupe(client):
     a = client.post("/v1/share", json={"payload": payload}).json()["id"]
     assert len(a) == 8
     assert client.post("/v1/share", json={"payload": payload}).json()["id"] == a   # same character, same link
-    assert client.get(f"/v1/share/{a}").json()["payload"] == payload
+    assert client.get(f"/v1/share/{a}").json() == {"payload": payload, "views": 0}
+    assert client.post(f"/v1/share/{a}/view").json() == {"views": 1}
+    assert client.post(f"/v1/share/{a}/view").json() == {"views": 1}   # same visitor, same day: not counted again
+    assert client.post("/v1/share/zzzzzzzz/view").status_code == 404
     assert client.get("/v1/share/zzzzzzzz").status_code == 404
     assert client.post("/v1/share", json={"payload": "not base64 <script>" * 3}).status_code == 400

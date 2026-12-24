@@ -26,6 +26,9 @@ class ShareStore:
         with self.lock:
             # day = whole days since 1970: enough to expire links, without an exact timestamp
             self.db.execute("CREATE TABLE IF NOT EXISTS shares (id TEXT PRIMARY KEY, payload TEXT NOT NULL, day INTEGER NOT NULL)")
+            # view counter, added later: a plain number per link
+            if "views" not in [r[1] for r in self.db.execute("PRAGMA table_info(shares)")]:
+                self.db.execute("ALTER TABLE shares ADD COLUMN views INTEGER NOT NULL DEFAULT 0")
             self.db.commit()
 
     def add(self, payload: str) -> str:
@@ -39,20 +42,31 @@ class ShareStore:
             while True:
                 sid = secrets.token_urlsafe(6)  # 8 characters, 48 random bits
                 try:
-                    self.db.execute("INSERT INTO shares VALUES (?, ?, ?)", (sid, payload, int(time.time() // 86400)))
+                    self.db.execute("INSERT INTO shares (id, payload, day) VALUES (?, ?, ?)", (sid, payload, int(time.time() // 86400)))
                     self.db.commit()
                     return sid
                 except sqlite3.IntegrityError:
                     continue
 
-    def get(self, sid: str) -> str | None:
+    def get(self, sid: str) -> tuple[str, int] | None:
+        """(payload, views) or None."""
         if not ID_RE.match(sid):
             return None
         with self.lock:
-            row = self.db.execute("SELECT payload, day FROM shares WHERE id = ?", (sid,)).fetchone()
+            row = self.db.execute("SELECT payload, day, views FROM shares WHERE id = ?", (sid,)).fetchone()
         if not row or (time.time() // 86400 - row[1]) * 86400 > self.keep:
             return None
-        return row[0]
+        return row[0], row[2]
+
+    def view(self, sid: str) -> int | None:
+        """Count one view; returns the new total (None if the link doesn't exist)."""
+        if not ID_RE.match(sid):
+            return None
+        with self.lock:
+            self.db.execute("UPDATE shares SET views = views + 1 WHERE id = ?", (sid,))
+            self.db.commit()
+            row = self.db.execute("SELECT views FROM shares WHERE id = ?", (sid,)).fetchone()
+        return row[0] if row else None
 
     def prune(self) -> None:
         with self.lock:
