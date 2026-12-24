@@ -228,12 +228,12 @@ PREVIEW_BASE = os.environ.get("COST_SHARE_BASE", "https://s.costofexile.com")
 CARDS = DATA / "cards"
 
 
-@app.get("/c/")
+@app.api_route("/c/", methods=["GET", "HEAD"])
 def preview_root():
     return RedirectResponse(preview.SITE, status_code=302)
 
 
-@app.get("/c/{name}")
+@app.api_route("/c/{name}", methods=["GET", "HEAD"])  # some preview bots ask HEAD first
 def preview_link(name: str, req: Request):
     limit(req, 120, 60)
     sid, png = (name[:-4], True) if name.endswith(".png") else (name, False)

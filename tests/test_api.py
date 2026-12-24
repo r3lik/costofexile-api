@@ -161,3 +161,7 @@ def test_link_preview_page_and_card(client):
     import io
     assert Image.open(io.BytesIO(img.content)).size == (1200, 630)
     assert client.get("/c/zzzzzzzz", follow_redirects=False).status_code == 302
+
+
+def test_preview_answers_head(client):
+    assert client.head("/c/zzzzzzzz", follow_redirects=False).status_code == 302
