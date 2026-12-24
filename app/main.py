@@ -85,9 +85,14 @@ def client_ip(req: Request) -> str:
 
 
 def limit(req: Request, n: int, per: float) -> None:
-    q, now = HITS[f"{req.url.path}|{client_ip(req)}"], time.time()
+    # rate limit per visitor, keyed by a salted hash (the raw IP is never kept, not even in memory)
+    k, now = f"{req.url.path}|{PriceCache.who(client_ip(req), SALT)}", time.time()
+    q = HITS[k]
     while q and q[0] < now - per:
         q.popleft()
+    if len(HITS) > 50_000:  # forget idle visitors
+        for key in [x for x, d in HITS.items() if not d or d[-1] < now - 3600]:
+            HITS.pop(key, None)
     if len(q) >= n:
         raise HTTPException(429, "Slow down a little.", headers={"Retry-After": str(int(per))})
     q.append(now)
