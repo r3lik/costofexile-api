@@ -37,7 +37,7 @@ def test_query_matches_all_crossbow_mods(client):
     ids = {f["id"] for g in stats for f in g["filters"]}
     assert "explicit.stat_1509134228" in ids  # increased Physical Damage
     phys = next(f for g in stats for f in g["filters"] if f["id"] == "explicit.stat_1509134228")
-    assert phys["value"]["min"] == pytest.approx(84.8)  # 80% of 106
+    assert phys["value"]["min"] == 84  # 80% of 106, rounded down to a whole number
     assert r["strict"]["query"]["status"]["option"] == "available"
     assert r["url"]["strict"].startswith("https://www.pathofexile.com/trade2/search/poe2/Conquerors%20of%20Wraeclast?q=")
 
@@ -113,3 +113,14 @@ def test_stat_list_falls_back_to_mirror_then_stale_copy(tmp_path, monkeypatch):
     _os.utime(tmp_path / "stats.json", (0, 0))
     idx.load()
     assert idx.by_kind
+
+
+def test_min_values_are_whole_numbers_for_levels_and_integer_mods():
+    from app.stats import min_value
+    lvl = {"line": "+3 to Level of all Projectile Skills", "value": 3.0, "nums": [3.0]}
+    assert min_value(lvl, 0.8) == 3 and isinstance(min_value(lvl, 0.8), int)
+    assert min_value({"line": "+1 to Level of all Spell Skills", "value": 1.0, "nums": [1.0]}, 0.8) == 1
+    life = {"line": "+87 to maximum Life", "value": 87.0, "nums": [87.0]}
+    assert min_value(life, 0.8) == 69 and isinstance(min_value(life, 0.8), int)
+    assert min_value({"line": "Adds 12 to 21 Physical Damage", "value": 16.5, "nums": [12.0, 21.0]}, 0.8) == 13
+    assert min_value({"line": "Flasks gain 0.33 charges per Second", "value": 0.33, "nums": [0.33]}, 0.8) == 0.26

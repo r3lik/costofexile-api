@@ -7,6 +7,7 @@ download it once a day and match each mod line of an item against the templates.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import time
@@ -17,6 +18,7 @@ import httpx
 STATS_URL = "https://www.pathofexile.com/api/trade2/data/stats"
 NUM = re.compile(r"[+-]?\d+(?:\.\d+)?")
 # which stat groups an item line can belong to, by the prefix our importer puts on it
+LEVEL_RE = re.compile(r"(?i)\bto level of\b")
 KIND = {"Fractured: ": "fractured", "Desecrated: ": "desecrated"}
 
 
@@ -82,8 +84,20 @@ class StatIndex:
             ids = self.by_kind.get(k, {}).get(text)
             if ids:
                 value = sum(nums) / len(nums) if nums else None
-                return {"line": line, "ids": ids, "kind": k, "value": value}
+                return {"line": line, "ids": ids, "kind": k, "value": value, "nums": nums}
         return None
+
+
+def min_value(m: dict, roll: float) -> float | int:
+    """Lowest roll to search for. Skill levels are whole numbers and +2 vs +3 is a different item, so they're
+    searched as-is (this level or higher). Other whole-number mods round down to a whole number; decimal mods
+    (e.g. 0.25 charges per second) keep two decimals."""
+    v = m["value"]
+    if LEVEL_RE.search(m["line"]):
+        return int(round(v))
+    if all(float(n).is_integer() for n in m.get("nums", [v])):
+        return max(1, math.floor(v * roll)) if v >= 1 else math.floor(v * roll)
+    return round(v * roll, 2)
 
 
 def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int = 6) -> dict:
@@ -97,7 +111,7 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
         m = index.match(line)
         (matched if m else unmatched).append(m or line)
     picked = matched[:max_mods]
-    val = lambda m: {"value": {"min": round(m["value"] * roll, 2)}} if m["value"] else {}
+    val = lambda m: {"value": {"min": min_value(m, roll)}} if m["value"] else {}
     # "disabled": False matches what the trade site itself writes into shared search links
     single = [{"id": m["ids"][0], **val(m), "disabled": False} for m in picked if len(m["ids"]) == 1]
     either = [{"type": "count", "value": {"min": 1}, "filters": [{"id": i, **val(m), "disabled": False} for i in m["ids"]]}
