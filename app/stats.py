@@ -107,7 +107,12 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
         "type": item["base"],
         "filters": {"type_filters": {"filters": {"rarity": {"option": "nonunique"}}}},
     }
-    strict = {"query": {**base, "stats": [{"type": "and", "filters": single}, *either]}, "sort": {"price": "asc"}}
+    # Main search: with 4+ mods, any listing that has all but one of them (rare items with every mod at 80%+ of
+    # yours are rare too, and the trade site limits how many searches a player may run, so one good search beats
+    # a strict one that finds nothing plus a fallback).
+    main = ({"type": "count", "value": {"min": len(single) - 1}, "filters": single} if len(single) >= 4
+            else {"type": "and", "filters": single})
+    strict = {"query": {**base, "stats": [main, *either]}, "sort": {"price": "asc"}}
     need = max(1, len(single) - 2)
     loose = {"query": {**base, "stats": [{"type": "count", "value": {"min": need}, "filters": single}]}, "sort": {"price": "asc"}}
     return {"strict": strict, "loose": loose, "matched": picked, "unmatched": unmatched}
