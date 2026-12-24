@@ -98,8 +98,9 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
         (matched if m else unmatched).append(m or line)
     picked = matched[:max_mods]
     val = lambda m: {"value": {"min": round(m["value"] * roll, 2)}} if m["value"] else {}
-    single = [{"id": m["ids"][0], **val(m)} for m in picked if len(m["ids"]) == 1]
-    either = [{"type": "count", "value": {"min": 1}, "filters": [{"id": i, **val(m)} for i in m["ids"]]}
+    # "disabled": False matches what the trade site itself writes into shared search links
+    single = [{"id": m["ids"][0], **val(m), "disabled": False} for m in picked if len(m["ids"]) == 1]
+    either = [{"type": "count", "value": {"min": 1}, "filters": [{"id": i, **val(m), "disabled": False} for i in m["ids"]]}
               for m in picked if len(m["ids"]) > 1]
     base = {
         "status": {"option": "securable"},  # "Instant Buyout" listings only: the asking price is real
