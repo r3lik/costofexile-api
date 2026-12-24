@@ -38,7 +38,7 @@ def test_query_matches_all_crossbow_mods(client):
     assert "explicit.stat_1509134228" in ids  # increased Physical Damage
     phys = next(f for g in stats for f in g["filters"] if f["id"] == "explicit.stat_1509134228")
     assert phys["value"]["min"] == pytest.approx(84.8)  # 80% of 106
-    assert r["strict"]["query"]["status"]["option"] == "securable"
+    assert r["strict"]["query"]["status"]["option"] == "available"
     assert r["url"]["strict"].startswith("https://www.pathofexile.com/trade2/search/poe2/Conquerors%20of%20Wraeclast?q=")
 
 

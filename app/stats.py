@@ -103,7 +103,7 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     either = [{"type": "count", "value": {"min": 1}, "filters": [{"id": i, **val(m), "disabled": False} for i in m["ids"]]}
               for m in picked if len(m["ids"]) > 1]
     base = {
-        "status": {"option": "securable"},  # "Instant Buyout" listings only: the asking price is real
+        "status": {"option": "available"},  # instant buyout AND in-person (whisper) listings, as the player asked
         "type": item["base"],
         "filters": {"type_filters": {"filters": {"rarity": {"option": "nonunique"}}}},
     }
