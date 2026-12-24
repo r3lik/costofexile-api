@@ -53,3 +53,39 @@ spec:
       services: [{name: api, port: 80}]
   tls:
     certResolver: le
+---
+# Short share links: s.costofexile.com/<id> -> the API's /c/<id> (link-preview page + card image).
+# "add-c" puts /c in front of the path before it reaches the API, so the public URL stays short.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: add-c
+spec:
+  addPrefix: {prefix: /c}
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: share-http
+spec:
+  entryPoints: [web]
+  routes:
+    - match: Host(`s.costofexile.com`)
+      kind: Rule
+      middlewares: [{name: to-https}]
+      services: [{name: api, port: 80}]
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: share
+spec:
+  entryPoints: [websecure]
+  routes:
+    # only GET-able preview paths: an 8-character id, optionally .png (anything else gets a 404 from Traefik)
+    - match: Host(`s.costofexile.com`) && (Path(`/`) || PathRegexp(`^/[A-Za-z0-9_-]{8}(\.png)?$`))
+      kind: Rule
+      middlewares: [{name: headers}, {name: add-c}]
+      services: [{name: api, port: 80}]
+  tls:
+    certResolver: le

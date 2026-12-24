@@ -8,6 +8,7 @@
   POST /v1/share                 store a shared character (compressed text from the site) -> short id
   GET  /v1/share/{id}            fetch it back (links last a year) + its view count
   POST /v1/share/{id}/view       count a view (once a day per visitor)
+  GET  /c/{id}, /c/{id}.png      link preview page + card image (served as s.costofexile.com/<id>)
 
 This server never logs in to GGG and never runs trade searches. It only reads the public, static
 stat list (once a day) and stores prices that users' browsers send it.
@@ -27,11 +28,13 @@ from typing import Optional
 from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from .cache import PriceCache
 from .shares import ShareStore
+from . import preview
 from .stats import StatIndex, build_query
 
 DATA = Path(os.environ.get("COST_DATA", "/data"))
@@ -218,6 +221,38 @@ def view_share(sid: str, req: Request):
         raise HTTPException(404, "This share link doesn't exist or has expired.")
     SEEN[k] = now
     return {"views": views}
+
+
+# --- link previews (s.costofexile.com/<id>; Traefik adds the /c prefix) -------------------------
+PREVIEW_BASE = os.environ.get("COST_SHARE_BASE", "https://s.costofexile.com")
+CARDS = DATA / "cards"
+
+
+@app.get("/c/")
+def preview_root():
+    return RedirectResponse(preview.SITE, status_code=302)
+
+
+@app.get("/c/{name}")
+def preview_link(name: str, req: Request):
+    limit(req, 120, 60)
+    sid, png = (name[:-4], True) if name.endswith(".png") else (name, False)
+    hit = shares.get(sid)
+    if not hit:
+        return RedirectResponse(preview.SITE, status_code=302)
+    try:
+        p = preview.decode(hit[0])
+    except Exception:
+        return RedirectResponse(f"{preview.SITE}/character.html#s={sid}", status_code=302)
+    if not png:
+        return HTMLResponse(preview.page(sid, p, PREVIEW_BASE), headers={"Cache-Control": "public, max-age=3600"})
+    f = CARDS / f"{sid}.png"
+    if not f.exists():   # a shared character never changes, so each card is drawn once
+        CARDS.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_suffix(".tmp")
+        tmp.write_bytes(preview.card(p))
+        tmp.replace(f)
+    return Response(f.read_bytes(), media_type="image/png", headers={"Cache-Control": "public, max-age=604800, immutable"})
 
 
 # --- background upkeep -------------------------------------------------------------------------

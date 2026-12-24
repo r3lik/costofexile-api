@@ -1,0 +1,148 @@
+"""Link previews for shared characters.
+
+Discord, X, iMessage and friends never see the part of a URL after "#", so a costofexile.com/character.html#s=<id>
+link can't have its own preview. Share links therefore point at https://s.costofexile.com/<id>: this module answers
+there with a tiny HTML page carrying Open Graph tags (title, description, a 1200x630 card image) that immediately
+forwards real visitors to the character page. Link-preview bots read the tags and stop; people never notice.
+
+The card is drawn with Pillow from the shared payload (name, class, level, league, gear value) and cached on disk,
+because a shared character never changes.
+"""
+from __future__ import annotations
+
+import base64
+import html
+import json
+import zlib
+from datetime import datetime, timezone
+from io import BytesIO
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+ASSETS = Path(__file__).parent / "assets"
+SITE = "https://costofexile.com"
+W, H = 1200, 630
+INK, INK2, INK3 = (236, 235, 240), (169, 168, 182), (111, 110, 124)
+HC, SC = (226, 74, 82), (88, 196, 132)
+
+
+def decode(packed: str) -> dict:
+    """The site's share format: JSON -> raw deflate -> base64url."""
+    raw = base64.urlsafe_b64decode(packed + "=" * (-len(packed) % 4))
+    p = json.loads(zlib.decompress(raw, -15, bufsize=1 << 16)[: 1 << 20])
+    if p.get("v") != 1 or not isinstance(p.get("char"), dict):
+        raise ValueError("not a share payload")
+    return p
+
+
+def _clip(s, n: int) -> str:
+    s = " ".join(str(s or "").split())
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def summary(p: dict) -> dict:
+    c = p["char"]
+    league = _clip(p.get("league") or c.get("league") or "", 40)
+    bits = [f"Lv {int(c['level'])}" if str(c.get("level") or "").isdigit() else "",
+            _clip(c.get("asc") if c.get("asc") not in (None, "", "—") else c.get("cls"), 24)]
+    total = p.get("total")
+    value = None
+    if isinstance(total, (int, float)) and total >= 0:
+        value = f"{total:,.1f} div" if total < 100 else f"{total:,.0f} div"
+    when = ""
+    if isinstance(p.get("at"), (int, float)):
+        when = datetime.fromtimestamp(p["at"] / 1000, timezone.utc).strftime("%-d %b %Y")
+    return {"name": _clip(c.get("name") or "A character", 28), "meta": " · ".join(b for b in bits if b),
+            "league": league, "hc": league.startswith("HC "), "value": value, "when": when,
+            "items": len(c.get("items") or []), "died": bool(p.get("died") or c.get("diedInHC"))}
+
+
+def page(sid: str, p: dict, base: str) -> str:
+    s = summary(p)
+    title = f"{s['name']}: {s['value']} of gear" if s["value"] else f"{s['name']} on CostofExile"
+    desc = " · ".join(x for x in [s["meta"], s["league"], f"{s['items']} items priced at market value"] if x)
+    if s["died"]:
+        desc = "☠ Died in Hardcore · " + desc
+    target = f"{SITE}/character.html#s={sid}"
+    e = lambda x: html.escape(x, quote=True)
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<title>{e(title)} · CostofExile</title>
+<meta name="robots" content="noindex">
+<meta property="og:site_name" content="CostofExile">
+<meta property="og:type" content="website">
+<meta property="og:title" content="{e(title)}">
+<meta property="og:description" content="{e(desc)}">
+<meta property="og:url" content="{e(base)}/{sid}">
+<meta property="og:image" content="{e(base)}/{sid}.png">
+<meta property="og:image:width" content="{W}"><meta property="og:image:height" content="{H}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="{'#e24a52' if s['hc'] else '#58c484'}">
+<meta http-equiv="refresh" content="0;url={e(target)}">
+<link rel="canonical" href="{e(target)}">
+</head><body style="background:#09090b;color:#ecebf0;font-family:Georgia,serif">
+<p>Opening <a style="color:#ecebf0" href="{e(target)}">{e(s['name'])} on CostofExile</a>…</p>
+<script>location.replace({json.dumps(target)})</script></body></html>"""
+
+
+def _font(name: str, size: int, weight: int | None = None) -> ImageFont.FreeTypeFont:
+    f = ImageFont.truetype(str(ASSETS / name), size)
+    if weight:
+        try:
+            f.set_variation_by_axes([weight])
+        except Exception:
+            pass
+    return f
+
+
+def _fit(draw, text, name, size, weight, max_w):
+    while size > 20:
+        f = _font(name, size, weight)
+        if draw.textlength(text, font=f) <= max_w:
+            return f
+        size -= 4
+    return _font(name, size, weight)
+
+
+def card(p: dict) -> bytes:
+    s = summary(p)
+    acc = HC if s["hc"] else SC
+    # background: near-black with a soft glow in the league colour behind the sigil
+    img = Image.new("RGB", (W, H), (9, 9, 11))
+    glow = Image.new("RGB", (W, H), (0, 0, 0))
+    ImageDraw.Draw(glow).ellipse((40, 90, 480, 530), fill=tuple(int(c * 0.22) for c in acc))
+    img = Image.blend(img, glow.filter(ImageFilter.GaussianBlur(90)), 0.9)
+    d = ImageDraw.Draw(img)
+    d.rectangle((24, 24, W - 25, H - 25), outline=(42, 42, 51), width=2)
+    sig = Image.open(ASSETS / "sigil.png").convert("RGBA")
+    img.paste(sig, (130, (H - sig.height) // 2 - 10), sig)
+
+    x, max_w = 470, W - 470 - 70
+    d.text((x, 70), "costofexile.com", font=_font("IBMPlexMono-Medium.ttf", 22), fill=INK3, spacing=4)
+    y = 128
+    f_name = _fit(d, s["name"], "Cinzel.ttf", 76, 700, max_w)
+    d.text((x, y), s["name"], font=f_name, fill=INK)
+    y += f_name.size + 22
+    if s["meta"]:
+        d.text((x, y), s["meta"], font=_font("CormorantGaramond.ttf", 36, 500), fill=INK2)
+        y += 56
+    if s["value"]:
+        d.text((x, y + 18), "GEAR VALUE", font=_font("IBMPlexMono-Medium.ttf", 20), fill=INK3)
+        f_val = _fit(d, s["value"], "IBMPlexMono-Medium.ttf", 92, None, max_w)
+        d.text((x, y + 46), s["value"], font=f_val, fill=acc)
+        y += 46 + f_val.size + 26
+    # league badge (+ death mark)
+    f_b = _font("IBMPlexMono-Medium.ttf", 22)
+    badge = s["league"].upper()
+    if badge:
+        bw = d.textlength(badge, font=f_b)
+        by = min(y + 10, H - 120)
+        d.rectangle((x, by, x + bw + 28, by + 42), outline=acc, width=2)
+        d.text((x + 14, by + 8), badge, font=f_b, fill=acc)
+        if s["died"]:
+            d.text((x + bw + 48, by + 8), "DIED IN HC", font=f_b, fill=HC)
+    foot = f"{s['items']} items · shared {s['when']}" if s["when"] else f"{s['items']} items"
+    d.text((x, H - 70), foot, font=_font("IBMPlexMono-Medium.ttf", 20), fill=INK3)
+    buf = BytesIO()
+    img.save(buf, "PNG", optimize=True)
+    return buf.getvalue()

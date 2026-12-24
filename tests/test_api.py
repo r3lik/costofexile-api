@@ -137,3 +137,27 @@ def test_share_round_trip_and_dedupe(client):
     assert client.post("/v1/share/zzzzzzzz/view").status_code == 404
     assert client.get("/v1/share/zzzzzzzz").status_code == 404
     assert client.post("/v1/share", json={"payload": "not base64 <script>" * 3}).status_code == 400
+
+
+def _packed(payload: dict) -> str:
+    import base64, json, zlib
+    c = zlib.compressobj(9, zlib.DEFLATED, -15)
+    raw = c.compress(json.dumps(payload).encode()) + c.flush()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def test_link_preview_page_and_card(client):
+    p = {"v": 1, "char": {"name": "Vexmora <b>", "cls": "Mercenary", "asc": "Witchhunter", "level": 74,
+         "items": [{"slot": "weapon"}] * 15}, "league": "HC Conquerors of Wraeclast", "at": 1798070000000, "total": 60.4, "died": True}
+    sid = client.post("/v1/share", json={"payload": _packed(p)}).json()["id"]
+    page = client.get(f"/c/{sid}")
+    assert page.status_code == 200
+    assert 'property="og:title" content="Vexmora &lt;b&gt;: 60.4 div of gear"' in page.text   # escaped
+    assert f'content="https://s.costofexile.com/{sid}.png"' in page.text
+    assert f"character.html#s={sid}" in page.text
+    img = client.get(f"/c/{sid}.png")
+    assert img.headers["content-type"] == "image/png" and img.content[:8] == b"\x89PNG\r\n\x1a\n"
+    from PIL import Image
+    import io
+    assert Image.open(io.BytesIO(img.content)).size == (1200, 630)
+    assert client.get("/c/zzzzzzzz", follow_redirects=False).status_code == 302
