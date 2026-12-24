@@ -124,3 +124,13 @@ def test_min_values_are_whole_numbers_for_levels_and_integer_mods():
     assert min_value(life, 0.8) == 69 and isinstance(min_value(life, 0.8), int)
     assert min_value({"line": "Adds 12 to 21 Physical Damage", "value": 16.5, "nums": [12.0, 21.0]}, 0.8) == 13
     assert min_value({"line": "Flasks gain 0.33 charges per Second", "value": 0.33, "nums": [0.33]}, 0.8) == 0.26
+
+
+def test_share_round_trip_and_dedupe(client):
+    payload = "rVjbbts4EP0VgkDRhwiFJV9i681xrrspGsTt9qHow0QaW1x" * 3
+    a = client.post("/v1/share", json={"payload": payload}).json()["id"]
+    assert len(a) == 8
+    assert client.post("/v1/share", json={"payload": payload}).json()["id"] == a   # same character, same link
+    assert client.get(f"/v1/share/{a}").json()["payload"] == payload
+    assert client.get("/v1/share/zzzzzzzz").status_code == 404
+    assert client.post("/v1/share", json={"payload": "not base64 <script>" * 3}).status_code == 400

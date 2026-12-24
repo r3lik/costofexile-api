@@ -5,6 +5,8 @@
   POST /v1/query/batch           same for up to 30 items (a whole character) in one call
   GET  /v1/prices/{key}          shared price for a fingerprint, if anyone contributed one recently
   POST /v1/prices                contribute asking prices seen in your own trade search
+  POST /v1/share                 store a shared character (compressed text from the site) -> short id
+  GET  /v1/share/{id}            fetch it back (links last a year)
 
 This server never logs in to GGG and never runs trade searches. It only reads the public, static
 stat list (once a day) and stores prices that users' browsers send it.
@@ -28,6 +30,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from .cache import PriceCache
+from .shares import ShareStore
 from .stats import StatIndex, build_query
 
 DATA = Path(os.environ.get("COST_DATA", "/data"))
@@ -46,6 +49,7 @@ app = FastAPI(title="CostofExile API", docs_url=None, redoc_url=None, lifespan=l
 app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
 stats = StatIndex(DATA / "stats.json", UA)
 prices = PriceCache(DATA / "prices.sqlite", ttl=int(float(os.environ.get("COST_TTL_H", "24")) * 3600))
+shares = ShareStore(DATA / "shares.sqlite")
 
 
 class Item(BaseModel):
@@ -63,6 +67,10 @@ class QueryIn(BaseModel):
 class BatchIn(BaseModel):
     league: str = Field(max_length=60)
     items: list[Item] = Field(min_length=1, max_length=30)
+
+
+class ShareIn(BaseModel):
+    payload: str = Field(min_length=16, max_length=12000)
 
 
 class PricesIn(BaseModel):
@@ -169,12 +177,32 @@ def add_price(body: PricesIn, req: Request):
     return Response(status_code=204)
 
 
+@app.post("/v1/share")
+def add_share(body: ShareIn, req: Request):
+    limit(req, 10, 60)
+    try:
+        return {"id": shares.add(body.payload)}
+    except ValueError:
+        raise HTTPException(400, "That doesn't look like a CostofExile character.")
+
+
+@app.get("/v1/share/{sid}")
+def get_share(sid: str, req: Request, resp: Response):
+    limit(req, 60, 60)
+    payload = shares.get(sid)
+    if not payload:
+        raise HTTPException(404, "This share link doesn't exist or has expired.")
+    resp.headers["Cache-Control"] = "public, max-age=86400"  # a shared character never changes
+    return {"payload": payload}
+
+
 # --- background upkeep -------------------------------------------------------------------------
 async def upkeep():
     while True:
         try:
             await asyncio.to_thread(stats.load)   # refreshes from GGG only when the file is a day old
             await asyncio.to_thread(prices.prune)
+            await asyncio.to_thread(shares.prune)
         except Exception as e:  # keep serving with what we have; retry next round
             print("upkeep:", repr(e), flush=True)
         await asyncio.sleep(3600)
