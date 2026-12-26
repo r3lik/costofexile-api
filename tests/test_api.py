@@ -762,7 +762,7 @@ def test_a_trial_price_stays_on_the_testing_sites_and_a_plain_one_is_shared(clie
     ask = lambda h: client.post("/v1/query", json={"league": "Standard", "item": HOOD}, headers=h).json()
     post = lambda h, **k: client.post("/v1/prices", json={"league": "Standard", **k}, headers=h)
     q = ask(B)
-    assert q["widen_below"] is None and ask(Lv)["widen_below"] is None        # the "widen" trial was dropped
+    assert ask(Lv)["widen_below"] is None
     # the main search matched 40 on beta: a plain result, shared with the live site
     assert post(B, key=q["key"], prices=[1.0, 1.1, 1.2], total=40, mode="strict", first=40, cat="armour.helmet").status_code == 204
     assert main.prices.db.execute("select cat from runs").fetchall() == [("armour.helmet",)]
@@ -823,3 +823,20 @@ def test_cached_price_follows_the_asking_sites_rule(client):
     client.post("/v1/prices", json={"league": "Standard", "key": q["key"], "prices": [0.03, 1, 6, 9], "total": 40, "mode": "strict", "first": 40}, headers=Lv)
     assert ask(Lv)["cached"]["div"] == 1 and ask(Lv)["fair"] is False
     assert ask(B)["cached"]["div"] == 3.5 and ask(B)["fair"] is True
+
+
+def test_widen_trial_loosens_by_one_mod_only(client):
+    """Fewer than 8 matches: the testing sites try a search that may miss one more mod (never half of them).
+    Items with 4+ searched mods; key mods stay required; jewels and 3-mod items are left alone."""
+    it = {"base": "Woven Cap", "rarity": "rare", "mods": ["54% increased Evasion Rating", "+38% to Fire Resistance", "+120 to maximum Life", "+150 to Accuracy Rating", "+60 to maximum Energy Shield"]}
+    ask = lambda o, item=it: client.post("/v1/query", json={"league": "Standard", "item": item}, headers={"Origin": o}).json()
+    live, beta = ask("https://costofexile.com"), ask("https://beta.costofexile.com")
+    count = lambda q: next(g for g in q["query"]["stats"] if g["type"] == "count")
+    n = len(count(beta["strict"])["filters"])
+    assert n >= 4 and beta["strict"] == live["strict"] and beta["key"] == live["key"]
+    assert count(beta["strict"])["value"]["min"] == n - 1 and count(beta["loose"])["value"]["min"] == n - 2
+    assert len(count(beta["loose"])["filters"]) == n                             # the same mods, one more may be missing
+    assert (beta["widen_below"], beta["widen_max"]) == (8, 300) and live["widen_below"] is None and live["loose"] != beta["loose"]
+    boots = ask("https://beta.costofexile.com", {"base": "Drakeskin Boots", "rarity": "rare", "mods": ["25% increased Movement Speed", "+80 to maximum Life", "+30% to Fire Resistance", "+150 to Accuracy Rating", "+60 to maximum Energy Shield", "30% increased Evasion Rating"]})
+    assert any(g["type"] == "and" and g["filters"][0]["value"].get("max") == 28 for g in boots["loose"]["query"]["stats"])   # movement speed still required
+    assert ask("https://beta.costofexile.com", HOOD)["widen_below"] is None       # 3 searched mods: no step to take

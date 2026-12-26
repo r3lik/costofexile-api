@@ -247,6 +247,10 @@ EXPERIMENTS: dict[str, str] = {
              "mod required, at 90% of its roll or better. In a deep market the main search (may miss one mod, 80% "
              "of each roll) matches thousands of items and the cheapest of thousands is always floor junk: 9 of 10 "
              "sampled listings asking 5 ex to 1.3 div were priced at 1 ex.",
+    "widen": "When the main search matches fewer than 8 listings, try one that may miss ONE more mod (key mods "
+             "stay required) and use it when it finds 3 to 300. Items with 4+ searched mods, not jewels. The first "
+             "version fell back to the half-the-mods search and priced a jewel at 2 c; one step keeps the "
+             "comparables alike.",
     "jewel": "Jewels: the main search requires every mod, the wider one may miss one, and there is no widest "
              "search. A jewel is its exact combination of mods: one with 3 of 4 asked 1, 6 and 9 div while the "
              "123 that shared 2 of 4 started at 2 c.",
@@ -476,6 +480,10 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
         widest = anchored(0.7, None)
     elif n == 4:
         widest = anchored(0.7, None, ease=0.85)
+    # Trial "widen" (see EXPERIMENTS): the wider search is one step looser than the main one, not half the mods.
+    wide_step = "widen" in trying and cat != "jewel" and n >= 4
+    if wide_step:
+        loose = search(2, 0.75)
     # Trial "jewel" (see EXPERIMENTS): all mods, then all but one, then nothing wider.
     jewel_all = "jewel" in trying and cat == "jewel" and n >= 2
     if jewel_all:
@@ -496,5 +504,5 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
         shown.insert(0, {"text": f"Level requirement {req_max} or lower", "min": None, "pseudo": False, "level": False, "req": True})
     if jewel_all:     # a different search: its prices get their own key
         keyed.append({"ids": ["all-mods"], "value": None, "line": "all mods"})
-    return {"strict": strict, "loose": loose, "widest": widest, "ceil": ceil, "tight": tight, "matched": keyed, "unmatched": unmatched,
+    return {"strict": strict, "loose": loose, "widest": widest, "ceil": ceil, "tight": tight, "widen": wide_step, "matched": keyed, "unmatched": unmatched,
             "category": cat, "filters": shown}

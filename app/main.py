@@ -225,10 +225,10 @@ def answer(q: dict, base: str, league: str, tr: frozenset) -> dict:
            "widen_below": None, "widen_max": None, "fair": "fair" in tr, "cached": prices.get(key, league, "fair" in tr)}
     if tr & RESULT_TRIALS:
         out["key_trial"] = kt = fingerprint(q["category"] or base, q["matched"] + [{"ids": ["try-result"], "value": None}])
-        if "widen" in tr:
+        if q.get("widen"):
             out.update(widen_below=WIDEN_BELOW, widen_max=WIDEN_MAX)
         shared = out["cached"]
-        low = WIDEN_BELOW if "widen" in tr else 0
+        low = WIDEN_BELOW if q.get("widen") else 0
         high = TIGHT_FROM if q["tight"] else 10 ** 9
         plain = shared and shared.get("total") is not None and low <= shared["total"] < high
         out["cached"] = prices.get(kt, league, "fair" in tr) or (shared if plain else None)
