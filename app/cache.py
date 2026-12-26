@@ -62,6 +62,8 @@ class PriceCache:
         for col, kind in (("total", "integer"), ("ceil", "text"), ("ctotal", "integer")):   # added later: old rows keep NULL
             if col not in have:
                 self.db.execute(f"alter table contrib add column {col} {kind}")
+        if "cat" not in {r[1] for r in self.db.execute("pragma table_info(runs)")}:
+            self.db.execute("alter table runs add column cat text")      # item category, so the report can say "boots"
         self.db.commit()
         self.ttl = ttl
 
@@ -72,7 +74,7 @@ class PriceCache:
 
     def add(self, key: str, league: str, who: str, prices: list[float], total: int | None = None,
             ceil: list[float] | None = None, ctotal: int | None = None, mode: str | None = None,
-            first: int | None = None, trial: bool = False) -> None:
+            first: int | None = None, trial: bool = False, cat: str | None = None) -> None:
         """total = how many listings the search matched in all. ceil = asking prices of items at least as good
         (the "as good as yours" search), ctotal = how many of those exist; None when that search wasn't run.
         mode = which search decided the price, first = how many the main search matched, trial = a trial rule
@@ -81,8 +83,8 @@ class PriceCache:
         if not clean:
             return
         top = sorted(p for p in (ceil or []) if 0 < p < 100000)[:40]
-        self.db.execute("insert into runs (at, league, key, mode, total, first, n, div, wall, ceil, trial) values (?,?,?,?,?,?,?,?,?,?,?)",
-                        (time.time(), league, key, mode, total, first, len(clean), cheap_end(clean), wall(clean), cheap_end(top), int(trial)))
+        self.db.execute("insert into runs (at, league, key, mode, total, first, n, div, wall, ceil, trial, cat) values (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (time.time(), league, key, mode, total, first, len(clean), cheap_end(clean), wall(clean), cheap_end(top), int(trial), cat))
         self.db.execute("insert or replace into contrib (key, league, who, at, prices, total, ceil, ctotal) values (?,?,?,?,?,?,?,?)",
                         (key, league, who, time.time(), ",".join(f"{p:.4f}" for p in clean), total,
                          ",".join(f"{p:.4f}" for p in top) if ceil is not None else None, ctotal))

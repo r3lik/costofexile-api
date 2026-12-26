@@ -115,6 +115,7 @@ class PricesIn(BaseModel):
     mode: Optional[str] = Field(default=None, pattern=r"^(strict|tight|loose|widest)$")   # which search decided the price
     first: Optional[int] = Field(default=None, ge=0, le=1_000_000)         # how many the main search matched
     trial: Optional[bool] = None                                           # a trial rule decided this price
+    cat: Optional[str] = Field(default=None, pattern=r"^[a-z]+(\.[a-z0-9]+)?$", max_length=40)   # item category, for the report
 
 
 # --- per-visitor rate limit (in memory; one replica) -------------------------------------
@@ -355,7 +356,7 @@ def add_price(body: PricesIn, req: Request):
     limit(req, 30, 60)
     # trial = a testing site sent it and a trial rule decided it (its page then sends key_trial as the key)
     prices.add(body.key, body.league, PriceCache.who(client_ip(req), SALT), body.prices, body.total, body.ceil, body.ctotal,
-               mode=body.mode, first=body.first, trial=bool(body.trial))
+               mode=body.mode, first=body.first, trial=bool(body.trial), cat=body.cat)
     return Response(status_code=204)
 
 

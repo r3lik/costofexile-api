@@ -767,7 +767,8 @@ def test_a_trial_price_stays_on_the_testing_sites_and_a_plain_one_is_shared(clie
     q = ask(B)
     assert (q["widen_below"], q["widen_max"]) == (8, 300) and ask(Lv)["widen_below"] is None
     # the main search matched 40 on beta: a plain result, shared with the live site
-    assert post(B, key=q["key"], prices=[1.0, 1.1, 1.2], total=40, mode="strict", first=40).status_code == 204
+    assert post(B, key=q["key"], prices=[1.0, 1.1, 1.2], total=40, mode="strict", first=40, cat="armour.helmet").status_code == 204
+    assert main.prices.db.execute("select cat from runs").fetchall() == [("armour.helmet",)]
     assert ask(Lv)["cached"]["div"] == 1.0 and ask(B)["cached"]["div"] == 1.0
     # the tighter search decided a price on beta: beta sees it, live keeps the shared one
     assert post(B, key=q["key_trial"], prices=[3.0, 3.1, 3.2], total=25, mode="tight", first=5000, trial=True).status_code == 204
