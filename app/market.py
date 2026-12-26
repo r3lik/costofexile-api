@@ -81,7 +81,7 @@ class Market:
             if not isinstance(div, (int, float)) or not (0 < div < 100000) or not iid:
                 continue
             mods = l.get("mods") if isinstance(l.get("mods"), dict) else {}
-            lines = [str(x)[:160] for k in ("e", "f", "d", "c") for x in (mods.get(k) or [])[:20]]   # rolled mods only
+            lines = [str(x.get("description", "") if isinstance(x, dict) else x)[:160] for k in ("e", "f", "d", "c") for x in (mods.get(k) or [])[:20]]   # rolled mods only
             rows.append((league, cat, str(grp)[:80], iid, str(l.get("base") or "")[:80],
                          json.dumps(sorted({tmpl(x) for x in lines}), separators=(",", ":")), float(div), day))
         if rows:

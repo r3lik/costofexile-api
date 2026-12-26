@@ -421,3 +421,13 @@ def test_twink_items_compare_only_with_items_wearable_at_that_level(client):
     assert "req_filters" not in high["strict"]["query"]["filters"]
     u = client.post("/v1/upgrades/query", json={"league": "Standard", "item": {**glove, "req": 33}, "goal": "life", "gain": 0.1}).json()
     assert u["query"]["query"]["filters"]["req_filters"]["filters"]["lvl"]["max"] == 33
+
+
+def test_upgrade_score_reads_trade_mod_objects():
+    """trade2 sends mods as {description: ...}; helpers before 1.0.2 sent "[object Object]" and nothing scored."""
+    from app import upgrades
+    item = {"base": "Utility Wraps", "mods": ["+69 to maximum Life"]}
+    l = {"iid": "a", "base": "Utility Wraps", "div": 1, "mods": {"e": [{"description": "+128 to maximum Life"},
+         "+11% to [Resistances|Cold Resistance]"]}}
+    s = upgrades.score(item, "all", [l])[0]
+    assert s["gain"] == 70 and s["diff"]["res"] == 11

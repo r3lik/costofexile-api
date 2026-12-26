@@ -40,7 +40,9 @@ PREFIX = re.compile(r"^(?:Fractured|Desecrated|Crafted|Enchanted|Implicit):\s*",
 TAG2, TAG1 = re.compile(r"\[[^\]|]*\|([^\]]*)\]"), re.compile(r"\[([^\]|]*)\]")
 
 
-def plain(line: str) -> str:
+def plain(line) -> str:
+    if isinstance(line, dict):      # trade2 mod object {description, hash, mods}: its text is the description
+        line = line.get("description") or ""
     return TAG1.sub(r"\1", TAG2.sub(r"\1", str(line)))
 
 
