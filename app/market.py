@@ -25,7 +25,7 @@ from collections import defaultdict
 from pathlib import Path
 
 NUM = re.compile(r"[+-]?\d+(?:\.\d+)?")
-KEEP_DAYS = 30          # market data older than this no longer says much about today's prices
+KEEP_DAYS = 60          # long enough to see trends; lifts are price RATIOS within a search, so older searches still count
 MIN_SEARCHES = 8        # a mod's lift is used only after it showed up (with and without) in this many searches
 FILLER_LIFT = 1.15      # at most +15%: doesn't move the price
 KEY_LIFT = 3.0          # 3x or more: decides the price
