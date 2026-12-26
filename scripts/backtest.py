@@ -154,6 +154,10 @@ FEED = {"sent": 0, "stored": 0, "errors": []}     # a feed that fails silently t
 
 def feed_market(base: str, body: dict) -> None:
     FEED["sent"] += 1
+    # without a login the trade site's search ids are hundreds of characters; our API takes 80. Only sameness matters.
+    if len(body["grp"]) > 80:
+        import hashlib
+        body = {**body, "grp": body["grp"][:7].rstrip("-") + "-" + hashlib.sha256(body["grp"].encode()).hexdigest()[:32]}
     try:
         FEED["stored"] += api(base, "/v1/market", body).get("stored", 0)
     except Exception as e:
