@@ -251,8 +251,6 @@ EXPERIMENTS: dict[str, str] = {
              "cheapest of three or four listings is one seller's hope: a jewel was priced 6 div from 3 listings and "
              "1 div two hours later when a fourth appeared. The wider search contains the main one's listings, so "
              "its cheapest is never dearer: an item is not priced above what a nearly-as-good one costs.",
-    "nolvl": "No level-requirement cap on low-level gear. Comparing a level-48 character's boots only with items "
-             "needing level 30 or lower left 0 to 5 comparables per item and prices that swing with each listing.",
 }
 TIGHT_ROLL = 0.9     # the tight search: each mod at 90% of its roll or better...
 TIGHT_FROM = 300     # ...used when the main search matched at least this many listings
@@ -390,12 +388,11 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     typed = {d: ({"min": 1} if d in kind else {"max": 0}) for d in ("ar", "ev", "es")} if kind else None
     if typed:
         base["filters"]["equipment_filters"] = {"filters": typed}
-    # Twink gear: strong mods on a low-level item sell for far more than the same mods at level 80, because few
-    # items that good can be worn that early. Below level 70, compare only with items a character of that level
-    # can wear (the trade site's level requirement filter).
-    req_max = item.get("req") if isinstance(item.get("req"), int) and 0 < item.get("req") < TWINK_BELOW else None
-    if "nolvl" in trying:     # trial (see EXPERIMENTS): the search, and so the price key, of the same item at any level
-        req_max = None
+    # No level-requirement cap. Low-level gear used to be compared only with items wearable at its level ("twink"
+    # pricing), which left 0 to 5 comparables on a levelling character: boots bought for a few chaos priced at 19
+    # div, a helmet with no price at all. Without the cap the same items matched 9 to 150 listings (promoted from
+    # the "nolvl" trial, 2026-12-26). Upgrades still caps the level: that is what the character can wear.
+    req_max = None
     if req_max:
         base["filters"]["req_filters"] = {"filters": {"lvl": {"max": req_max}}}
 

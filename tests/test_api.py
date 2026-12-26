@@ -432,16 +432,13 @@ def test_upgrades_read_trade_mod_tags_and_combined_goal(client):
     assert tmpl("+30% to [Resistances|Fire Resistance]") == "#% to Fire Resistance"
 
 
-def test_twink_items_compare_only_with_items_wearable_at_that_level(client):
+def test_low_level_gear_is_priced_against_items_of_any_level(client):
+    """No level cap in price searches (it left a handful of comparables); Upgrades keeps it: what the character can wear."""
     glove = {"base": "Utility Wraps", "rarity": "rare", "mods": ["+69 to maximum Life", "+30% to Fire Resistance", "+20% to Cold Resistance"]}
     r = client.post("/v1/query", json={"league": "Standard", "item": {**glove, "req": 33}}).json()
-    assert r["strict"]["query"]["filters"]["req_filters"]["filters"]["lvl"]["max"] == 33
-    assert r["loose"]["query"]["filters"]["req_filters"]["filters"]["lvl"]["max"] == 33
-    assert r["filters"][0]["req"]
     plain = client.post("/v1/query", json={"league": "Standard", "item": glove}).json()
-    assert "req_filters" not in plain["strict"]["query"]["filters"] and plain["key"] != r["key"]   # twink prices aren't shared
-    high = client.post("/v1/query", json={"league": "Standard", "item": {**glove, "req": 78}}).json()
-    assert "req_filters" not in high["strict"]["query"]["filters"]
+    assert "req_filters" not in r["strict"]["query"]["filters"] and not any(f.get("req") for f in r["filters"])
+    assert r["key"] == plain["key"] and r["strict"] == plain["strict"]          # one price, whatever level the wearer is
     u = client.post("/v1/upgrades/query", json={"league": "Standard", "item": {**glove, "req": 33}, "goal": "life", "gain": 0.1}).json()
     assert u["query"]["query"]["filters"]["req_filters"]["filters"]["lvl"]["max"] == 33
 
@@ -783,17 +780,3 @@ def test_a_trial_price_stays_on_the_testing_sites_and_a_plain_one_is_shared(clie
     rows = main.prices.db.execute("select mode, total, first, n, div, wall, trial from runs order by at").fetchall()
     assert rows[0] == ("strict", 40, 40, 3, 1.0, 3, 0) and rows[1] == ("tight", 25, 5000, 3, 3.0, 3, 1) and len(rows) == 5   # the record behind the report
     assert post(B, key=q["key"], prices=[1.0], mode="made-up").status_code == 422
-
-
-def test_no_level_cap_is_a_trial(client):
-    """Low-level gear on the testing sites: searched like the same item at any level, and priced with it."""
-    glove = {"base": "Stocky Mitts", "rarity": "rare", "req": 33, "mods": ["+85 to maximum Life", "+30% to Fire Resistance", "+25% to Cold Resistance", "+40 to Armour"]}
-    ask = lambda item, origin: client.post("/v1/query", json={"league": "Standard", "item": item}, headers={"Origin": origin}).json()
-    live, beta = ask(glove, "https://costofexile.com"), ask(glove, "https://beta.costofexile.com")
-    plain = ask({**glove, "req": None}, "https://costofexile.com")
-    assert live["strict"]["query"]["filters"]["req_filters"]["filters"]["lvl"]["max"] == 33
-    assert "req_filters" not in beta["strict"]["query"]["filters"] and not any(f.get("req") for f in beta["filters"])
-    assert beta["key"] == plain["key"] != live["key"] and beta["strict"] == plain["strict"]
-    # Upgrades keeps the cap everywhere: it is what the character can wear, not a price comparison
-    u = client.post("/v1/upgrades/query", json={"league": "Standard", "item": glove, "goal": "life", "gain": 0.1}, headers={"Origin": "https://beta.costofexile.com"}).json()
-    assert u["query"]["query"]["filters"]["req_filters"]["filters"]["lvl"]["max"] == 33
