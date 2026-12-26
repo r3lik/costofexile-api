@@ -54,7 +54,7 @@ class Trade:
         self.league, self.budget, self.used = league, budget, 0
         self.rules = {k: list(v) for k, v in self.DEFAULT.items()}
         self.times: dict[str, list[float]] = {"search": [], "fetch": []}
-        self.long_used = 0.0
+        self.seen: dict[str, str] = {}      # the rules the site reported, per kind of request
 
     def _wait(self, kind: str) -> None:
         gap = PACE if kind == "search" else 2.0
@@ -79,6 +79,8 @@ class Trade:
             raise RuntimeError(f"trade site answered {e.code}: {e.read()[:200]!r}")
         self.times[kind].append(time.time())
         rules, state = resp.headers.get("X-Rate-Limit-Ip", ""), resp.headers.get("X-Rate-Limit-Ip-State", "")
+        if rules:
+            self.seen[kind] = f"{rules} (used {state})"
         try:
             parsed = [(int(r.split(":")[0]), int(r.split(":")[1])) for r in rules.split(",") if r]
             used = [int(x.split(":")[0]) for x in state.split(",") if x]
@@ -146,6 +148,17 @@ def to_div(p: dict, rates: dict) -> float | None:
     return a if c == "divine" else a / rates["exalted"] if c == "exalted" else a / rates["chaos"] if c == "chaos" else None
 
 
+FEED = {"sent": 0, "stored": 0, "errors": []}     # a feed that fails silently teaches nothing: count it
+
+
+def feed_market(base: str, body: dict) -> None:
+    FEED["sent"] += 1
+    try:
+        FEED["stored"] += api(base, "/v1/market", body).get("stored", 0)
+    except Exception as e:
+        FEED["errors"].append(f"{type(e).__name__}: {e}"[:160])
+
+
 def api(base: str, path: str, body: dict) -> dict:
     req = urllib.request.Request(base + path, data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json", "Origin": "https://costofexile.com"})
@@ -172,10 +185,7 @@ def sample(trade: Trade, cat: str, per: int, rates: dict, feed: str | None = Non
         if sum(1 for y in got if to_div(y["listing"]["price"], rates) * rates["exalted"] >= 3) >= per * 2:
             break
     if feed and fresh:    # a plain sample of what is for sale: the baseline that worn gear is compared with
-        try:
-            api(feed, "/v1/market", {"league": trade.league, "base": fresh[0]["base"], "grp": "sample-" + s["id"], "listings": fresh[:30]})
-        except Exception:
-            pass
+        feed_market(feed, {"league": trade.league, "base": fresh[0]["base"], "grp": "sample-" + s["id"], "listings": fresh[:30]})
     # Most fresh listings ask 1-2 exalted (the price floor). Keep one of those per slot, since most gear is
     # worth that, and spread the rest over the price range: the items worth something are where prices go wrong.
     got.sort(key=lambda x: to_div(x["listing"]["price"], rates))
@@ -213,10 +223,7 @@ def price_one(trade: Trade, base: str, league: str, x: dict, rates: dict, feed: 
     row.update(mode=mode, total=s.get("total", 0), self_in=x["id"] in (s.get("result") or [])[:11], comps=[round(p, 4) for p in prices],
                est=round(est, 4) if est else None, wall=wall(prices) if prices else 0, ratio=round(est / ask, 3) if est else None)
     if feed and comps:
-        try:
-            api(base, "/v1/market", {"league": league, "base": item["base"], "grp": s["id"], "key": q["key"], "mode": mode, "listings": comps[:30]})
-        except Exception:
-            pass
+        feed_market(base, {"league": league, "base": item["base"], "grp": s["id"], "key": q["key"], "mode": mode, "listings": comps[:30]})
     return row
 
 
@@ -283,7 +290,10 @@ def main() -> None:
                         run(x)
     except Stop as e:
         print(f"stopped: {e}", flush=True)
-    print(f"\n{trade.used} searches used\n" + summary(rows), flush=True)
+    print(f"\n{trade.used} searches used · limits the site reported: {trade.seen}", flush=True)
+    if a.feed:
+        print(f"market feed: {FEED['sent']} posts, {FEED['stored']} listings stored" + (f", {len(FEED['errors'])} failed: {FEED['errors'][:3]}" if FEED["errors"] else ""), flush=True)
+    print(summary(rows), flush=True)
 
 
 if __name__ == "__main__":
