@@ -42,11 +42,15 @@ class Graveyard:
                 asc TEXT, cls TEXT, value REAL, items TEXT, died TEXT, killer TEXT, epitaph TEXT, played INTEGER,
                 added INTEGER NOT NULL, token TEXT NOT NULL)""")
             self.db.execute("CREATE INDEX IF NOT EXISTS graves_league ON graves (league, added)")
+            cols = [r[1] for r in self.db.execute("PRAGMA table_info(graves)")]
+            for c in ("priced", "nitems"):   # added later: how many of the items had a price when listed
+                if c not in cols:
+                    self.db.execute(f"ALTER TABLE graves ADD COLUMN {c} INTEGER")
             self.db.commit()
 
     @staticmethod
-    def value(p: dict, league: str, unique_price) -> tuple[float, list]:
-        """Server-side gear value + top 3 items. unique_price(key) -> div or None (our price history)."""
+    def value(p: dict, league: str, unique_price) -> tuple[float, list, int, int]:
+        """Server-side gear value, top 3 items, items priced, items. unique_price(key) -> div or None (our price history)."""
         items, px, out = p["char"].get("items") or [], p.get("px") or [], []
         for i, it in enumerate(items[:60]):
             if not isinstance(it, dict):
@@ -60,7 +64,7 @@ class Graveyard:
             if v:
                 out.append((name or base, "u" if rar == "unique" else "r", round(v, 3)))
         out.sort(key=lambda x: -x[2])
-        return round(sum(x[2] for x in out), 3), out[:3]
+        return round(sum(x[2] for x in out), 3), out[:3], len(out), len([i for i in items[:60] if isinstance(i, dict)])
 
     def add(self, share_id: str, p: dict, league: str, unique_price, token: str | None = None) -> tuple[str, str]:
         c, rip = p["char"], p.get("rip") if isinstance(p.get("rip"), dict) else {}
@@ -70,21 +74,28 @@ class Graveyard:
         level = int(c["level"]) if str(c.get("level") or "").isdigit() and 0 < int(c["level"]) <= 100 else None
         asc = clean(c.get("asc"), 40) if c.get("asc") not in (None, "", "—") else ""
         played = int(p["played"]) if isinstance(p.get("played"), (int, float)) and 0 < p["played"] < 60 * 24 * 365 else None
-        val, top = self.value(p, league, unique_price)
+        val, top, npriced, nitems = self.value(p, league, unique_price)
         row = (share_id, league, clean(c.get("name"), 40) or (asc or clean(c.get("cls"), 40)), level, asc,
                clean(c.get("cls"), 40), val, json.dumps(top, separators=(",", ":")), died, clean(rip.get("cause"), 60),
-               clean(rip.get("epitaph"), 80), played)
+               clean(rip.get("epitaph"), 80), played, npriced, nitems)
         with self.lock:
             old = self.db.execute("SELECT id, token FROM graves WHERE share = ?", (share_id,)).fetchone()
+            if not old:   # character names are unique in the game: the same name + class in this league is the same character
+                old = self.db.execute("SELECT id, token FROM graves WHERE league = ? AND lower(name) = lower(?) AND cls = ?",
+                                      (row[1], row[2], row[5])).fetchone()
+            if not old and token:   # an update from the owner: the character changed (re-priced, re-imported), so its share id did too
+                h = hashlib.sha256(token.encode()).hexdigest()
+                old = self.db.execute("SELECT id, token FROM graves WHERE token = ?", (h,)).fetchone()
             if old:  # the same character again: only its owner (token) may update it
                 if not token or hashlib.sha256(token.encode()).hexdigest() != old[1]:
                     raise PermissionError("already listed")
-                self.db.execute("""UPDATE graves SET league=?, name=?, level=?, asc=?, cls=?, value=?, items=?, died=?,
-                                   killer=?, epitaph=?, played=? WHERE id=?""", (*row[1:], old[0]))
+                self.db.execute("""UPDATE graves SET share=?, league=?, name=?, level=?, asc=?, cls=?, value=?, items=?, died=?,
+                                   killer=?, epitaph=?, played=?, priced=?, nitems=? WHERE id=?""", (*row, old[0]))
                 self.db.commit()
                 return old[0], token
             gid, tok = secrets.token_urlsafe(6)[:8], token or secrets.token_urlsafe(24)
-            self.db.execute("INSERT INTO graves VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            self.db.execute("""INSERT INTO graves (id, share, league, name, level, asc, cls, value, items, died, killer, epitaph,
+                               played, priced, nitems, added, token) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                             (gid, *row, int(time.time()), hashlib.sha256(tok.encode()).hexdigest()))
             self.db.commit()
             return gid, tok
@@ -98,11 +109,11 @@ class Graveyard:
 
     def list(self, league: str, limit: int = 2000) -> dict:
         with self.lock:
-            rows = self.db.execute("""SELECT id, share, name, level, asc, cls, value, items, died, killer, epitaph, played, added
+            rows = self.db.execute("""SELECT id, share, name, level, asc, cls, value, items, died, killer, epitaph, played, added, priced, nitems
                                       FROM graves WHERE league = ? ORDER BY added DESC LIMIT ?""", (league, limit)).fetchall()
             n, lost, top = self.db.execute("SELECT COUNT(*), COALESCE(SUM(value),0), MAX(level) FROM graves WHERE league = ?",
                                            (league,)).fetchone()
-        keys = ("id", "share", "name", "level", "asc", "cls", "value", "items", "died", "killer", "epitaph", "played", "added")
+        keys = ("id", "share", "name", "level", "asc", "cls", "value", "items", "died", "killer", "epitaph", "played", "added", "priced", "nitems")
         out = [dict(zip(keys, r)) for r in rows]
         for e in out:
             e["items"] = json.loads(e["items"] or "[]")

@@ -264,7 +264,7 @@ def graveyard_list(league: str, req: Request):
 
 @app.post("/v1/graveyard")
 def graveyard_add(body: GraveIn, req: Request):
-    limit(req, 6, 3600)
+    limit(req, 20, 3600)   # updates after re-pricing count too
     try:
         p = preview.decode(body.payload)
     except Exception:

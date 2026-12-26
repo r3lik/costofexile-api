@@ -243,7 +243,13 @@ def test_graveyard_add_list_remove(client):
     e = g["entries"][0]
     assert g["count"] == 1 and e["name"] == "Vexmora" and e["level"] == 88 and e["killer"] == "Xesht" and e["played"] == 2400
     assert e["value"] == 40 + 2.5 + 500          # server prices: unique from history, rares capped, browser total ignored
-    assert e["items"][0][0] == "Fake Boots" and e["died"] == "2026-12-20"
+    assert e["items"][0][0] == "Fake Boots" and e["died"] == "2026-12-20" and (e["priced"], e["nitems"]) == (3, 3)
+    # the owner re-sends after re-pricing: same entry updated (new share link), not a second one
+    p2 = {**p, "px": [None, {"div": 4.0}, None], "at": 2}
+    r2 = client.post("/v1/graveyard", json={"payload": _pack(p2), "token": tok})
+    assert r2.status_code == 200 and r2.json()["id"] == gid
+    e2 = client.get("/v1/graveyard", params={"league": L}).json()["entries"]
+    assert len(e2) == 1 and e2[0]["value"] == 44.0 and (e2[0]["priced"], e2[0]["nitems"]) == (2, 3)
     assert client.post("/v1/graveyard", json={"payload": _pack(p)}).status_code == 409        # someone else re-adding
     assert client.post(f"/v1/graveyard/{gid}/remove", json={"token": "x" * 20}).status_code == 404
     assert client.post(f"/v1/graveyard/{gid}/remove", json={"token": tok}).status_code == 204
