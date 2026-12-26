@@ -13,6 +13,10 @@ data:
       add_header X-Robots-Tag "noindex, nofollow" always;
       add_header Cache-Control "no-cache" always;   # friends always see the latest push
       location ~ /\.git { deny all; }
+      # Clean addresses, as GitHub Pages serves them on the live site: /confidence -> confidence.html.
+      # Without this every link like "market" or "confidence" was a 404 here while working on live.
+      location / { try_files $uri $uri.html $uri/ =404; }
+      error_page 404 /404.html;   # the site's own "Page not found", as on live
       location /data/ {
         proxy_pass https://costofexile.com/data/;
         proxy_set_header Host costofexile.com;
