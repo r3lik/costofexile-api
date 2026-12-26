@@ -313,7 +313,7 @@ def test_boots_require_movement_speed():
         "Gain Deflection Rating equal to 21% of Evasion Rating"]}, ix)
     for k in ("strict", "loose", "widest"):
         g = q[k]["query"]["stats"][0]
-        assert g["type"] == "and" and g["filters"][0]["id"] == "explicit.ms" and g["filters"][0]["value"]["min"] == 28, k
+        assert g["type"] == "and" and g["filters"][0]["id"] == "explicit.ms" and g["filters"][0]["value"]["min"] == 35, k   # its own tier, not 30%
     ids = {x["id"] for g in q["strict"]["query"]["stats"] for x in g["filters"]}
     assert "explicit.freeze" not in ids and "explicit.defl" not in ids
     assert [f["text"] for f in q["filters"] if f.get("key")] == ["+35% increased Movement Speed"] or \
@@ -354,3 +354,30 @@ def test_upgrade_query_and_score(client):
     # ES from the base, increased % and quality
     es = client.post("/v1/upgrades/query", json={"league": "Standard", "item": {**glove, "mods": ["50% increased Evasion and Energy Shield"]}, "goal": "es", "gain": 0.1}).json()
     assert es["current"] == 36   # 24 base x 1.5
+
+
+def test_helmet_duplicate_stat_merged_and_anchored_wider_search():
+    """Beast Salvation (91% res, 120 life, fractured 37% + 54% evasion): the wider "3 of 7" search matched 748
+    helmets at 1c. The two evasion rolls are one stat, and the wider search requires the two strongest mods."""
+    from app.stats import StatIndex, build_query
+    ix = StatIndex(Path("/nonexistent"), "t")
+    ix._build({"result": [{"id": "explicit", "entries": [
+        {"id": "explicit.eva", "text": "#% increased Evasion Rating", "type": "explicit"},
+        {"id": "explicit.mana", "text": "# to maximum Mana", "type": "explicit"},
+        {"id": "explicit.fire", "text": "#% to Fire Resistance", "type": "explicit"},
+        {"id": "explicit.light", "text": "#% to Lightning Resistance", "type": "explicit"},
+        {"id": "explicit.life", "text": "# to maximum Life", "type": "explicit"},
+        {"id": "explicit.coldchaos", "text": "#% to Cold and Chaos Resistances", "type": "explicit"}]},
+        {"id": "fractured", "entries": [
+        {"id": "fractured.eva", "text": "#% increased Evasion Rating", "type": "fractured"},
+        {"id": "fractured.mana", "text": "# to maximum Mana", "type": "fractured"}]}]})
+    q = build_query({"base": "Woven Cap", "mods": ["Fractured: 37% increased Evasion Rating", "Fractured: +32 to maximum Mana",
+        "54% increased Evasion Rating", "+38% to Fire Resistance", "+37% to Lightning Resistance", "+120 to maximum Life",
+        "Desecrated: +16% to Cold and Chaos Resistances"]}, ix)
+    texts = [f["text"] for f in q["filters"]]
+    assert sum("Evasion" in t for t in texts) == 1 and any(t.startswith("91%") for t in texts), texts
+    st = q["loose"]["query"]["stats"]
+    req = [g["filters"][0]["id"] for g in st if g["type"] == "and"]
+    assert req == ["pseudo.pseudo_total_elemental_resistance", "pseudo.pseudo_total_life"], st
+    assert st[-1]["type"] == "count" and st[-1]["value"]["min"] == 1
+    assert [g["type"] for g in q["widest"]["query"]["stats"]] == ["and", "and"]

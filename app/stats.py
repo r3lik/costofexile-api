@@ -184,8 +184,8 @@ def min_value(m: dict, roll: float) -> float | int:
     searched as-is (this level or higher). Other whole-number mods round down to a whole number; decimal mods
     (e.g. 0.25 charges per second) keep two decimals."""
     v = m["value"]
-    if LEVEL_RE.search(m["line"]):
-        return int(round(v))
+    if LEVEL_RE.search(m["line"]) or template(m["line"])[0] in KEY_MODS:
+        return int(round(v)) if float(v).is_integer() else v   # key mods: this value or higher (35% MS != 30%)
     if all(float(n).is_integer() for n in m.get("nums", [v])):
         return max(1, math.floor(v * roll)) if v >= 1 else math.floor(v * roll)
     return round(v * roll, 2)
@@ -206,6 +206,20 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
             explicit = index.by_kind.get("explicit", {}).get(template(m["line"])[0]) or index.lit.get("explicit", {}).get(template(m["line"])[0], ([],))[0]
             m = {**m, "ids": [i for i in m["ids"] + explicit if i]}
         (matched if m else unmatched).append(m or line)
+    # The same stat twice (a fractured "37% increased Evasion Rating" plus a normal 54%) is ONE stat on other
+    # listings (91%); searching both as separate filters let any evasion helmet count twice in the count group.
+    merged: dict[str, dict] = {}
+    for m in list(matched):
+        t, nums = template(m["line"])
+        if t in merged and len(nums) == 1 and m["value"]:
+            o = merged[t]
+            v = o["value"] + m["value"]
+            vs = int(v) if float(v).is_integer() else round(v, 2)
+            o.update(value=v, nums=[v], ids=list(dict.fromkeys(o["ids"] + m["ids"])),
+                     line=t.replace("#", str(vs), 1))
+            matched.remove(m)
+        elif len(nums) == 1:
+            merged[t] = m
     # Weapons: their value is mostly damage, which depends on the base AND the damage mods. Searching physical DPS
     # (the trade site's own filter) covers both, so a top-tier base isn't compared with a cheap one, and the damage
     # mods drop out of the mod filters.
@@ -243,7 +257,7 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
         return {"line": "+" + PSEUDO[k][1].replace("#", str(n), 1), "ids": [PSEUDO[k][0]], "value": v, "nums": [v],
                 "kind": "pseudo"}
     # most valuable first; the trade site query keeps up to max_mods filters
-    first = [pm(k, totals[k]) for k in ("ele", X, "life") if k in totals]
+    first = [pm(k, totals[k]) for k in ("ele", "life", X) if k in totals]
     later = [pm(k, totals[k]) for k in ("mana", "str", "dex", "int", "all") if k in totals]
     # What the market taught us (app/market.py): per item category, which mods move the price. Used once a mod
     # has been seen in enough searches; until then the hand-made FILLER / KEY_MODS lists decide.
@@ -296,22 +310,41 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     # Main search: may miss one of the other mods when there are 3 or more (rare items with every mod at 80%+ of
     # yours are rare too, and the trade site limits how many searches a player may run). Weapons: 85% of the DPS.
     strict = search(1 if n >= 3 else 0, 0.85)
-    # Wider search when the main one finds fewer than 3: about half of the other mods, weapons down to 75% of the DPS.
-    # 2 listings is not a market.
-    loose = search(n - max(1, -(-n // 2)), 0.75)
+    # Wider search when the main one finds fewer than 3: the two strongest mods ("anchors", e.g. life and total
+    # resistance on armour) are required and any one of the rest. "About half of the mods" let 748 helmets with
+    # two evasion rolls and mana match a 91% res / 120 life helmet, all priced at 1c. Weapons: 75% of the DPS.
+    anchors, others = opt[:2], opt[2:]
+
+    def anchored(share: float, extra: dict | None) -> dict:
+        stats = list(req)
+        for m in anchors:
+            f = one(m)
+            stats.append({"type": "and", "filters": f} if len(f) == 1 else {"type": "count", "value": {"min": 1}, "filters": f})
+        if extra:
+            stats.append(extra)
+        filt = {**base["filters"]}
+        if pdps:
+            filt["equipment_filters"] = {"filters": {"pdps": {"min": math.floor(pdps * share)}}}
+        return {"query": {**base, "filters": filt, "stats": stats}, "sort": {"price": "asc"}}
+    if n >= 3:
+        rest_pool = [f for m in others for f in one(m)]
+        loose = anchored(0.75, {"type": "count", "value": {"min": 1}, "filters": rest_pool} if rest_pool else None)
+    else:
+        loose = search(n - max(1, -(-n // 2)), 0.75)
     # Widest search, when the wider one still finds fewer than 3: what makes the item valuable and little else.
     # With a skill-level mod: that mod plus any ONE of the two strongest other mods; otherwise 2 of the 3
     # strongest. A lone ask (one 45 div listing) is a seller's hope, not a price.
+    # With a key mod: the key plus any ONE of the two anchors; otherwise both anchors and nothing else.
     widest = None
-    top = [f for m in opt[:(2 if need else 3)] for f in one(m)]
-    if need or n >= 4:
-        stats = list(req)
-        if top:
-            stats.append({"type": "count", "value": {"min": 1 if need else 2}, "filters": top})
+    top = [f for m in anchors for f in one(m)]
+    if need:
+        stats = list(req) + ([{"type": "count", "value": {"min": 1}, "filters": top}] if top else [])
         filt = {**base["filters"]}
         if pdps:
             filt["equipment_filters"] = {"filters": {"pdps": {"min": math.floor(pdps * 0.7)}}}
         widest = {"query": {**base, "filters": filt, "stats": stats}, "sort": {"price": "asc"}}
+    elif n >= 4:
+        widest = anchored(0.7, None)
     # what the item page lists under "Trade search"
     shown = [{"text": m["line"], "min": min_value(m, roll) if m["value"] else None, "pseudo": m.get("kind") == "pseudo",
               "level": bool(LEVEL_RE.search(m["line"])), "key": m in keys, "lift": lift(m) or None} for m in picked]
