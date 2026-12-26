@@ -82,6 +82,20 @@ class PriceHistory:
         prices = dict(rows)   # ordered by day: the newest day wins
         return prices.get
 
+    def on_day(self, league: str):
+        """-> function(key, day) giving the price stored for that day, else the first day after it, else the newest."""
+        cache = {}
+        def get(key: str, day: str):
+            if (key, day) not in cache:
+                with self.lock:
+                    r = self.db.execute("SELECT div FROM price WHERE league = ? AND key = ? AND day >= ? ORDER BY day LIMIT 1",
+                                        (league, key, day)).fetchone() \
+                        or self.db.execute("SELECT div FROM price WHERE league = ? AND key = ? ORDER BY day DESC LIMIT 1",
+                                           (league, key)).fetchone()
+                cache[(key, day)] = r[0] if r else None
+            return cache[(key, day)]
+        return get
+
     # --- reading -------------------------------------------------------------------------------
     def series(self, league: str, keys: list[str], days: int) -> dict:
         since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")

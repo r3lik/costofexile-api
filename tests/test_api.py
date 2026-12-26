@@ -229,7 +229,7 @@ def test_graveyard_add_list_remove(client):
     import app.main as main
     L = "HC Test League"
     main.history.record({"league": L, "rates": {"exalted": 100, "chaos": 20},
-                         "uniques": [{"name": "Ingenuity", "baseType": "Topaz Ring", "primaryValue": 40.0}], "currency": []})
+                         "uniques": [{"name": "Ingenuity", "baseType": "Topaz Ring", "primaryValue": 40.0}], "currency": []}, day="2026-12-20")
     char = {"name": "Vexmora", "level": 88, "cls": "Mercenary", "asc": "Witchhunter", "league": L,
             "items": [{"slot": "ring1", "rarity": "unique", "name": "Ingenuity", "base": "Topaz Ring"},
                       {"slot": "helmet", "rarity": "rare", "name": "Doom Visor", "base": "Iron Cap"},
@@ -244,12 +244,16 @@ def test_graveyard_add_list_remove(client):
     assert g["count"] == 1 and e["name"] == "Vexmora" and e["level"] == 88 and e["killer"] == "Xesht" and e["played"] == 2400
     assert e["value"] == 40 + 2.5 + 500          # server prices: unique from history, rares capped, browser total ignored
     assert e["items"][0][0] == "Fake Boots" and e["died"] == "2026-12-20" and (e["priced"], e["nitems"]) == (3, 3)
-    # the owner re-sends after re-pricing: same entry updated (new share link), not a second one
+    # the owner re-sends after re-pricing: same entry (new share link); known prices stay as at death
     p2 = {**p, "px": [None, {"div": 4.0}, None], "at": 2}
     r2 = client.post("/v1/graveyard", json={"payload": _pack(p2), "token": tok})
     assert r2.status_code == 200 and r2.json()["id"] == gid
     e2 = client.get("/v1/graveyard", params={"league": L}).json()["entries"]
-    assert len(e2) == 1 and e2[0]["value"] == 44.0 and (e2[0]["priced"], e2[0]["nitems"]) == (2, 3)
+    assert len(e2) == 1 and e2[0]["value"] == 542.5 and (e2[0]["priced"], e2[0]["nitems"]) == (3, 3)
+    # "today": the unique at today's price, rares as at death
+    main.history.record({"league": L, "rates": {}, "uniques": [{"name": "Ingenuity", "baseType": "Topaz Ring", "primaryValue": 30.0}],
+                         "currency": []}, day="2099-01-01")
+    assert client.get("/v1/graveyard", params={"league": L}).json()["entries"][0]["today"] == 532.5
     assert client.post("/v1/graveyard", json={"payload": _pack(p)}).status_code == 409        # someone else re-adding
     assert client.post(f"/v1/graveyard/{gid}/remove", json={"token": "x" * 20}).status_code == 404
     assert client.post(f"/v1/graveyard/{gid}/remove", json={"token": tok}).status_code == 204

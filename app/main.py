@@ -258,7 +258,7 @@ def graveyard_list(league: str, req: Request):
     limit(req, 60, 60)
     if not league.startswith("HC ") or len(league) > 60:
         raise HTTPException(400, "The Graveyard is for Hardcore leagues.")
-    return Response(json.dumps(graveyard.list(league), separators=(",", ":")), media_type="application/json",
+    return Response(json.dumps(graveyard.list(league, history.latest(league, 7)), separators=(",", ":")), media_type="application/json",
                     headers={"Cache-Control": "public, max-age=60"})
 
 
@@ -274,7 +274,7 @@ def graveyard_add(body: GraveIn, req: Request):
         raise HTTPException(400, "Only Hardcore characters marked as dead can go in the Graveyard.")
     try:
         sid = shares.add(body.payload)
-        gid, token = graveyard.add(sid, p, league, history.latest(league), body.token)
+        gid, token = graveyard.add(sid, p, league, history.on_day(league), body.token)
     except PermissionError:
         raise HTTPException(409, "This character is already in the Graveyard.")
     except ValueError:
