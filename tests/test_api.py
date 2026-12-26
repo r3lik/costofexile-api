@@ -55,7 +55,7 @@ def test_shared_prices_take_median_of_contributors(client):
         assert client.post("/v1/prices", json={"key": key, "league": "L", "prices": ps}, headers={"x-real-ip": ip}).status_code == 204
     got = client.get(f"/v1/prices/{key}", params={"league": "L"}).json()
     assert got["contributors"] == 3
-    assert got["div"] == pytest.approx(2.75)  # one absurd contributor (900) doesn't drag it
+    assert got["div"] == pytest.approx(2.5)   # cheap end per contributor (2.1, 2.5, 900); the 900 doesn't drag it
 
 
 def test_rate_limit(client):
@@ -69,7 +69,7 @@ def test_batch_returns_one_entry_per_item_with_cache(client):
     ring = {"base": "Iron Ring", "rarity": "rare", "mods": ["+42 to maximum Life"]}
     r = client.post("/v1/query/batch", json={"league": "L", "items": [CROSSBOW, ring]}).json()["items"]
     assert len(r) == 2
-    assert r[0]["key"] == key and r[0]["cached"]["div"] == pytest.approx(3.1)
+    assert r[0]["key"] == key and r[0]["cached"]["div"] == pytest.approx(3.0)
     assert r[1]["cached"] is None and r[1]["matched"] == 1
 
 
@@ -193,3 +193,11 @@ def test_category_and_pseudo_totals():
     # an unknown base falls back to the exact base type
     q2 = build_query({"base": "Made Up Base", "mods": ["+84 to maximum Life"]}, ix)
     assert q2["strict"]["query"]["type"] == "Made Up Base"
+
+
+def test_cheap_end_price_ignores_the_middle_of_two_listings():
+    from app.cache import cheap_end
+    assert cheap_end([12.0, 30.0]) == 12.0                  # was 21: the average of two far-apart asks
+    assert cheap_end([1, 1, 1, 2, 4, 4, 5]) == 1            # cheapest half (4): 1, 1, 1, 2
+    assert cheap_end([0.2, 0.25, 0.3]) == pytest.approx(0.225)
+    assert cheap_end([]) is None

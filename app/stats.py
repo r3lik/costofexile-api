@@ -135,8 +135,8 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     """Search for items like this one: same item category, its best mods at >= 80% of its rolls.
 
     Resistances, life, mana and attributes are searched as the trade site's pseudo totals (all sources summed),
-    the rest as their own stat. Returns a main query (all but one filter when there are 4+) and a loose one (all
-    but two), because a perfect match often has zero listings. The caller tries main first, then loose.
+    the rest as their own stat. Returns a main query (all but one filter when there are 4+) and a loose one (about
+    half), because a perfect match often has zero listings. The caller tries main first, then loose.
     """
     matched, unmatched = [], []
     for line in item.get("mods", []):
@@ -195,7 +195,9 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     main = ({"type": "count", "value": {"min": len(single) - 1}, "filters": single} if len(single) >= 4
             else {"type": "and", "filters": single})
     strict = {"query": {**base, "stats": [main, *either]}, "sort": {"price": "asc"}}
-    need = max(1, len(single) - 2)
+    # wider search when the main one finds fewer than 3: about half of the filters, so an item whose exact mix is
+    # scarce still gets real comparables (2 listings is not a market)
+    need = max(1, min(len(single) - 2, -(-len(single) // 2)))
     loose = {"query": {**base, "stats": [{"type": "count", "value": {"min": need}, "filters": single}]}, "sort": {"price": "asc"}}
     # what the item page lists under "Trade search"
     shown = [{"text": m["line"], "min": min_value(m, roll) if m["value"] else None, "pseudo": m.get("kind") == "pseudo",
