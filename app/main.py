@@ -69,6 +69,7 @@ class Item(BaseModel):
     rarity: str = Field(default="rare", max_length=10)
     name: Optional[str] = Field(default=None, max_length=80)
     mods: list[str] = Field(default_factory=list, max_length=20)
+    quality: Optional[float] = Field(default=None, ge=0, le=40)   # weapons: counts toward physical DPS
 
 
 class QueryIn(BaseModel):

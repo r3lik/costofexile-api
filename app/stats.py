@@ -24,6 +24,29 @@ KIND = {"Fractured: ": "fractured", "Desecrated: ": "desecrated"}
 # Base type -> trade category ("Bombard Crossbow" -> "weapon.crossbow"), from RePoE's item classes. Searching the
 # category instead of the exact base finds far more comparable rares: the mods drive a rare's price, not the base.
 CATEGORIES: dict[str, str] = json.loads((Path(__file__).parent / "assets" / "categories.json").read_text())
+# weapon base -> [physical damage min, max, attack time ms] (from RePoE base_items): lets us work out physical DPS
+WEAPONS: dict[str, list[int]] = json.loads((Path(__file__).parent / "assets" / "weapons.json").read_text())
+PDPS_MODS = {"#% increased Physical Damage", "Adds # to # Physical Damage", "#% increased Attack Speed"}
+
+
+def weapon_pdps(base: str, matched: list[dict], quality: float = 0) -> float | None:
+    """Physical DPS the way the trade site shows it: (base + flat) x (1 + increased% + quality%) x attacks/second.
+    Runes aren't counted (we don't know their numbers), so this errs low, which keeps the search from being too strict."""
+    w = WEAPONS.get(base)
+    if not w:
+        return None
+    lo, hi, t = w
+    inc = ias = 0.0
+    for m in matched:
+        text = template(m["line"])[0]
+        if text == "Adds # to # Physical Damage" and len(m["nums"]) == 2:
+            lo, hi = lo + m["nums"][0], hi + m["nums"][1]
+        elif text == "#% increased Physical Damage":
+            inc += m["value"] or 0
+        elif text == "#% increased Attack Speed":
+            ias += m["value"] or 0
+    mult = 1 + (inc + (quality or 0)) / 100
+    return round((lo + hi) / 2 * mult * (1000 / t) * (1 + ias / 100), 1)
 
 # Mods that the trade site sums into "pseudo" totals. Searching the total (e.g. 70% elemental resistance in any
 # split) matches what players care about and finds listings whose resistances are split differently.
@@ -78,6 +101,17 @@ class StatIndex:
                 if e["id"] not in ids:
                     ids.append(e["id"])
         self.by_kind = idx
+        # Some stat texts contain fixed numbers ("... against Enemies within 2m"). A mod line's numbers all turn into
+        # "#", so those texts never matched. Index them a second time with their fixed numbers as "#" too, and
+        # remember which "#" are the mod's own values (True) and which were fixed (False).
+        lit: dict[str, dict[str, tuple[list[str], list[bool]]]] = {}
+        for kind, texts in idx.items():
+            for text, ids in texts.items():
+                if not re.search(r"\d", text):
+                    continue
+                mask = [t == "#" for t in re.findall(r"#|[+-]?\d+(?:\.\d+)?", text)]
+                lit.setdefault(kind, {})[template(text)[0]] = (ids, mask)
+        self.lit = lit
 
     def load(self, force: bool = False) -> None:
         fresh = self.cache.exists() and time.time() - self.cache.stat().st_mtime < self.max_age
@@ -116,6 +150,10 @@ class StatIndex:
             if ids:
                 value = sum(nums) / len(nums) if nums else None
                 return {"line": line, "ids": ids, "kind": k, "value": value, "nums": nums}
+            hit = getattr(self, "lit", {}).get(k, {}).get(text)
+            if hit and len(hit[1]) == len(nums):
+                own = [n for n, var in zip(nums, hit[1]) if var]
+                return {"line": line, "ids": hit[0], "kind": k, "value": sum(own) / len(own) if own else None, "nums": own}
         return None
 
 
@@ -141,7 +179,19 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     matched, unmatched = [], []
     for line in item.get("mods", []):
         m = index.match(line)
+        if m and m["kind"] in ("fractured", "desecrated"):
+            # a fractured/desecrated mod is the same stat on other listings as a normal one: accept either
+            explicit = index.by_kind.get("explicit", {}).get(template(m["line"])[0]) or index.lit.get("explicit", {}).get(template(m["line"])[0], ([],))[0]
+            m = {**m, "ids": [i for i in m["ids"] + explicit if i]}
         (matched if m else unmatched).append(m or line)
+    # Weapons: their value is mostly damage, which depends on the base AND the damage mods. Searching physical DPS
+    # (the trade site's own filter) covers both, so a top-tier base isn't compared with a cheap one, and the damage
+    # mods drop out of the mod filters.
+    pdps = weapon_pdps(item["base"], matched, item.get("quality") or 0) if str(CATEGORIES.get(item["base"], "")).startswith("weapon.") else None
+    if pdps and pdps >= 60:
+        matched = [m for m in matched if template(m["line"])[0] not in PDPS_MODS]
+    else:
+        pdps = None
     totals: dict[str, float] = {}
     attrs: dict[str, float] = {}           # strength/dexterity/intelligence from their own (or two-attribute) mods
     every = 0.0                            # "+# to all Attributes"
@@ -176,9 +226,17 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     picked = (first + rest + later)[:max_mods]
     val = lambda m: {"value": {"min": min_value(m, roll)}} if m["value"] else {}
     # "disabled": False matches what the trade site itself writes into shared search links
-    single = [{"id": m["ids"][0], **val(m), "disabled": False} for m in picked if len(m["ids"]) == 1]
-    either = [{"type": "count", "value": {"min": 1}, "filters": [{"id": i, **val(m), "disabled": False} for i in m["ids"]]}
-              for m in picked if len(m["ids"]) > 1]
+    # Skill-level mods ("+4 to Level of all Projectile Skills") make or break an item's price: always required.
+    # The others go in one group where a listing may miss one (main search) or about half (wider search).
+    # A fractured/desecrated mod lists both its ids in that group (other listings carry it as a normal mod).
+    need = [m for m in picked if LEVEL_RE.search(m["line"])]
+    opt = [m for m in picked if m not in need]
+    one = lambda m: [{"id": i, **val(m), "disabled": False} for i in m["ids"]]
+    req = []
+    for m in need:
+        req.append({"type": "and", "filters": one(m)} if len(m["ids"]) == 1 else {"type": "count", "value": {"min": 1}, "filters": one(m)})
+    pool = [f for m in opt for f in one(m)]
+    n = len(opt)
     cat = CATEGORIES.get(item["base"])
     tf = {"rarity": {"option": "nonunique"}}
     if cat:
@@ -189,18 +247,26 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     }
     if not cat:                              # unknown base (e.g. a new league's): fall back to the exact base type
         base["type"] = item["base"]
-    # Main search: with 4+ filters, any listing that has all but one of them (rare items with every mod at 80%+ of
-    # yours are rare too, and the trade site limits how many searches a player may run, so one good search beats
-    # a strict one that finds nothing plus a fallback).
-    main = ({"type": "count", "value": {"min": len(single) - 1}, "filters": single} if len(single) >= 4
-            else {"type": "and", "filters": single})
-    strict = {"query": {**base, "stats": [main, *either]}, "sort": {"price": "asc"}}
-    # wider search when the main one finds fewer than 3: about half of the filters, so an item whose exact mix is
-    # scarce still gets real comparables (2 listings is not a market)
-    need = max(1, min(len(single) - 2, -(-len(single) // 2)))
-    loose = {"query": {**base, "stats": [{"type": "count", "value": {"min": need}, "filters": single}]}, "sort": {"price": "asc"}}
+
+    def search(miss_ok: int, share: float) -> dict:
+        stats = list(req)
+        if n:
+            stats.append({"type": "count", "value": {"min": max(1, n - miss_ok)}, "filters": pool})
+        filt = {**base["filters"]}
+        if pdps:
+            filt["equipment_filters"] = {"filters": {"pdps": {"min": math.floor(pdps * share)}}}
+        return {"query": {**base, "filters": filt, "stats": stats}, "sort": {"price": "asc"}}
+    # Main search: may miss one of the other mods when there are 3 or more (rare items with every mod at 80%+ of
+    # yours are rare too, and the trade site limits how many searches a player may run). Weapons: 85% of the DPS.
+    strict = search(1 if n >= 3 else 0, 0.85)
+    # Wider search when the main one finds fewer than 3: about half of the other mods, weapons down to 75% of the DPS.
+    # 2 listings is not a market.
+    loose = search(n - max(1, -(-n // 2)), 0.75)
     # what the item page lists under "Trade search"
     shown = [{"text": m["line"], "min": min_value(m, roll) if m["value"] else None, "pseudo": m.get("kind") == "pseudo",
               "level": bool(LEVEL_RE.search(m["line"]))} for m in picked]
-    return {"strict": strict, "loose": loose, "matched": picked, "unmatched": unmatched,
+    if pdps:
+        shown.insert(0, {"text": f"{pdps:g} physical DPS", "min": math.floor(pdps * 0.85), "pseudo": False, "level": False, "pdps": True})
+    keyed = picked + ([{"ids": ["pdps"], "value": pdps, "line": "pdps"}] if pdps else [])   # the price-sharing key includes DPS
+    return {"strict": strict, "loose": loose, "matched": keyed, "unmatched": unmatched,
             "category": cat, "filters": shown}

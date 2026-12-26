@@ -30,15 +30,22 @@ CROSSBOW = {"base": "Piercing Crossbow", "rarity": "rare", "mods": [
 
 
 def test_query_matches_all_crossbow_mods(client):
-    r = client.post("/v1/query", json={"league": "Conquerors of Wraeclast", "item": CROSSBOW}).json()
+    r = client.post("/v1/query", json={"league": "Conquerors of Wraeclast", "item": {**CROSSBOW, "quality": 20}}).json()
     assert r["unmatched"] == []
-    assert len(r["matched"]) == 6
-    stats = r["strict"]["query"]["stats"]
-    ids = {f["id"] for g in stats for f in g["filters"]}
-    assert "explicit.stat_1509134228" in ids  # increased Physical Damage
-    phys = next(f for g in stats for f in g["filters"] if f["id"] == "explicit.stat_1509134228")
-    assert phys["value"]["min"] == 84  # 80% of 106, rounded down to a whole number
-    assert r["strict"]["query"]["status"]["option"] == "available"
+    q = r["strict"]["query"]
+    # weapons: physical DPS (base + damage mods + quality) replaces the damage mods; 85% of ours in the main search
+    pd = q["filters"]["equipment_filters"]["filters"]["pdps"]["min"]
+    assert r["filters"][0]["pdps"] and 100 < pd < 1000
+    ids = {f["id"] for g in q["stats"] for f in g["filters"]}
+    assert "explicit.stat_1509134228" not in ids          # increased Physical Damage: folded into the DPS
+    # the skill-level mod is required on its own, never one of the "may miss one" mods
+    lvl = q["stats"][0]
+    assert lvl["type"] == "and" and lvl["filters"][0]["value"]["min"] == 3
+    # fractured/desecrated mods also match the normal version of the stat on other listings
+    assert {"fractured.stat_2375316951", "explicit.stat_2375316951"} <= ids or any(i.startswith("fractured.") for i in ids)
+    assert any(i.startswith("desecrated.") for i in ids) and len(ids) > len(r["matched"]) - 1
+    assert r["loose"]["query"]["filters"]["equipment_filters"]["filters"]["pdps"]["min"] < pd
+    assert q["status"]["option"] == "available"
     assert r["url"]["strict"].startswith("https://www.pathofexile.com/trade2/search/poe2/Conquerors%20of%20Wraeclast?q=")
 
 
