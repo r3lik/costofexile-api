@@ -42,6 +42,7 @@ FILLER = {
 # vendor trash whatever else they roll; a 35% MS boot priced at 1c because "3 of 6 mods" matched 1324 boots
 # without it.
 KEY_MODS = {"#% increased Movement Speed"}
+TWINK_BELOW = 70   # level requirement under which searches only compare items wearable at that level
 
 
 def is_key(m: dict) -> bool:
@@ -298,6 +299,12 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     }
     if not cat:                              # unknown base (e.g. a new league's): fall back to the exact base type
         base["type"] = item["base"]
+    # Twink gear: strong mods on a low-level item sell for far more than the same mods at level 80, because few
+    # items that good can be worn that early. Below level 70, compare only with items a character of that level
+    # can wear (the trade site's level requirement filter).
+    req_max = item.get("req") if isinstance(item.get("req"), int) and 0 < item.get("req") < TWINK_BELOW else None
+    if req_max:
+        base["filters"]["req_filters"] = {"filters": {"lvl": {"max": req_max}}}
 
     def search(miss_ok: int, share: float) -> dict:
         stats = list(req)
@@ -359,5 +366,8 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     if pdps:
         shown.insert(0, {"text": f"{pdps:g} physical DPS", "min": math.floor(pdps * 0.85), "pseudo": False, "level": False, "pdps": True})
     keyed = picked + ([{"ids": ["pdps"], "value": pdps, "line": "pdps"}] if pdps else [])   # the price-sharing key includes DPS
+    if req_max:   # ... and the level cap (5-level steps), so twink prices aren't shared with endgame ones
+        keyed.append({"ids": ["req"], "value": req_max // 5 * 5, "line": "req"})
+        shown.insert(0, {"text": f"Level requirement {req_max} or lower", "min": None, "pseudo": False, "level": False, "req": True})
     return {"strict": strict, "loose": loose, "widest": widest, "matched": keyed, "unmatched": unmatched,
             "category": cat, "filters": shown}

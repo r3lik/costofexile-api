@@ -110,6 +110,8 @@ def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res:
         filters["equipment_filters"] = {"filters": {fid: {"min": target}}}
     if keep_res and goal not in ("res", "all") and now["res"] > 0:
         stats.append({"id": "pseudo.pseudo_total_resistance", "value": {"min": int(now["res"])}, "disabled": False})
+    if isinstance(item.get("req"), int) and 0 < item["req"] < 100:   # only items this character can wear
+        filters["req_filters"] = {"filters": {"lvl": {"max": item["req"]}}}
     if budget_ex:
         filters["trade_filters"] = {"filters": {"price": {"max": round(budget_ex, 1)}}}   # exalted orb equivalent
     query = {"status": {"option": "available"}, "filters": filters, "stats": groups + ([{"type": "and", "filters": stats}] if stats else [])}

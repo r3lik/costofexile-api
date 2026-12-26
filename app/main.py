@@ -73,6 +73,7 @@ class Item(BaseModel):
     name: Optional[str] = Field(default=None, max_length=80)
     mods: list[str] = Field(default_factory=list, max_length=20)
     quality: Optional[float] = Field(default=None, ge=0, le=40)   # weapons: counts toward physical DPS
+    req: Optional[int] = Field(default=None, ge=1, le=100)        # level requirement (or the character's level): twink gear
 
 
 class QueryIn(BaseModel):

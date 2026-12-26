@@ -407,3 +407,17 @@ def test_upgrades_read_trade_mod_tags_and_combined_goal(client):
     assert {f["id"] for f in g["filters"]} == {"pseudo.pseudo_total_life", "pseudo.pseudo_total_resistance", "pseudo.pseudo_total_energy_shield"}
     from app.market import tmpl
     assert tmpl("+30% to [Resistances|Fire Resistance]") == "#% to Fire Resistance"
+
+
+def test_twink_items_compare_only_with_items_wearable_at_that_level(client):
+    glove = {"base": "Utility Wraps", "rarity": "rare", "mods": ["+69 to maximum Life", "+30% to Fire Resistance", "+20% to Cold Resistance"]}
+    r = client.post("/v1/query", json={"league": "Standard", "item": {**glove, "req": 33}}).json()
+    assert r["strict"]["query"]["filters"]["req_filters"]["filters"]["lvl"]["max"] == 33
+    assert r["loose"]["query"]["filters"]["req_filters"]["filters"]["lvl"]["max"] == 33
+    assert r["filters"][0]["req"]
+    plain = client.post("/v1/query", json={"league": "Standard", "item": glove}).json()
+    assert "req_filters" not in plain["strict"]["query"]["filters"] and plain["key"] != r["key"]   # twink prices aren't shared
+    high = client.post("/v1/query", json={"league": "Standard", "item": {**glove, "req": 78}}).json()
+    assert "req_filters" not in high["strict"]["query"]["filters"]
+    u = client.post("/v1/upgrades/query", json={"league": "Standard", "item": {**glove, "req": 33}, "goal": "life", "gain": 0.1}).json()
+    assert u["query"]["query"]["filters"]["req_filters"]["filters"]["lvl"]["max"] == 33
