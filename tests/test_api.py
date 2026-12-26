@@ -734,3 +734,19 @@ def test_tight_search_is_a_trial_for_deep_markets(client):
     assert p(xbow["strict"]) < p(xbow["tight"]) < p(xbow["ceil"])
     batch = client.post("/v1/query/batch", json={"league": "Standard", "items": [HOOD]}, headers={"Origin": "https://beta.costofexile.com"}).json()["items"][0]
     assert batch["tight"] and batch["tight_from"] == 300
+
+
+def test_feedback_is_stored_for_the_owner_and_never_readable_back(client):
+    import app.main as main
+    send = lambda **k: client.post("/v1/feedback", json={"message": "The boots price looks far too high.", **k})
+    assert send(page="/character.html", contact="player@example.com", context="HC · helper 1.0.4").json() == {"ok": True}
+    row = main.feedback.db.execute("select page, message, contact, context, sent from feedback").fetchall()
+    assert row == [("/character.html", "The boots price looks far too high.", "player@example.com", "HC · helper 1.0.4", None)]
+    assert [c[1] for c in main.feedback.db.execute("pragma table_info(feedback)")] == ["id", "at", "page", "message", "contact", "context", "sent"]   # nothing about the sender
+    assert send(website="http://spam.example").json() == {"ok": True}            # bots fill the hidden field: thanked, not kept
+    assert send(contact="not an address").status_code == 400
+    assert client.post("/v1/feedback", json={"message": "hi"}).status_code == 422   # too short to be feedback
+    assert client.post("/v1/feedback", json={"message": "line one\nline two\x00\x07 end"}).status_code == 200
+    assert main.feedback.db.execute("select count(*), max(message) from feedback").fetchone() == (2, "line one\nline two end")
+    assert client.get("/v1/feedback").status_code == 405                           # no way to read messages over the internet
+    assert send().status_code == 200 and send().status_code == 429                 # 5 an hour per visitor

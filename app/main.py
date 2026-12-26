@@ -38,6 +38,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from .cache import PriceCache
+from .feedback import Feedback
 from .history import PriceHistory
 from .graveyard import Graveyard
 from .shares import ShareStore
@@ -63,6 +64,7 @@ app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["GET", 
 stats = StatIndex(DATA / "stats.json", UA)
 prices = PriceCache(DATA / "prices.sqlite", ttl=int(float(os.environ.get("COST_TTL_H", "24")) * 3600))
 shares = ShareStore(DATA / "shares.sqlite")
+feedback = Feedback(DATA / "feedback.sqlite")
 graveyard = Graveyard(DATA / "graveyard.sqlite")
 market = Market(DATA / "market.sqlite")
 history = PriceHistory(DATA / "history.sqlite", os.environ.get("COST_SITE", "https://costofexile.com"), UA)
@@ -162,6 +164,29 @@ def readyz():
     if not stats.by_kind:
         raise HTTPException(503, "loading stat list")
     return {"ok": True, "stats_age_s": int(time.time() - stats.loaded_at)}
+
+
+class FeedbackIn(BaseModel):
+    message: str = Field(min_length=5, max_length=3000)
+    page: str = Field(default="", max_length=200)          # the address the visitor was on (path only)
+    contact: str = Field(default="", max_length=120)       # optional: where to reply
+    context: str = Field(default="", max_length=200)       # league, helper version, beta on/off: for reproducing a bug
+    website: str = Field(default="", max_length=200)       # a field people never see: only bots fill it in
+
+
+@app.post("/v1/feedback")
+def feedback_add(body: FeedbackIn, req: Request):
+    """A message from the site's Feedback form. Stored only; a job on the owner's computer emails it."""
+    limit(req, 5, 3600)
+    if body.website.strip():        # a bot: say thanks, keep nothing
+        return {"ok": True}
+    contact = body.contact.strip()
+    if contact and not re.match(r"^[^@\s<>]{1,64}@[^@\s<>]{1,60}\.[A-Za-z]{2,}$", contact):
+        raise HTTPException(400, "That doesn't look like an email address. Leave it empty if you don't want a reply.")
+    clean = lambda s: "".join(ch for ch in s if ch == "\n" or ch >= " ").strip()      # no control characters
+    if not feedback.add(clean(body.message), clean(body.page)[:200], contact, clean(body.context)[:200]):
+        raise HTTPException(503, "The feedback box is full right now. Please try again tomorrow.")
+    return {"ok": True}
 
 
 BETA_ORIGIN = re.compile(r"^https://(beta|dev)\.costofexile\.com$|^http://(127\.0\.0\.1|localhost)(:\d+)?$")
@@ -430,7 +455,7 @@ def preview_link(name: str, req: Request):
 async def upkeep():
     while True:
         for job in (stats.load,      # refreshes from GGG only when the file is a day old
-                    prices.prune, shares.prune, market.prune, market.learn,
+                    prices.prune, shares.prune, feedback.prune, market.prune, market.learn,
                     history.daily):  # downloads only when today's prices aren't stored yet
             try:
                 await asyncio.to_thread(job)
