@@ -26,6 +26,18 @@ KIND = {"Fractured: ": "fractured", "Desecrated: ": "desecrated"}
 CATEGORIES: dict[str, str] = json.loads((Path(__file__).parent / "assets" / "categories.json").read_text())
 # weapon base -> [physical damage min, max, attack time ms] (from RePoE base_items): lets us work out physical DPS
 WEAPONS: dict[str, list[int]] = json.loads((Path(__file__).parent / "assets" / "weapons.json").read_text())
+# armour base -> [armour, evasion, energy shield] of the plain base: which of the three it has is its armour type
+DEFENCES: dict[str, list[float]] = json.loads((Path(__file__).parent / "assets" / "defences.json").read_text())
+DEF_NAMES = {"ar": "armour", "ev": "evasion", "es": "energy shield"}
+CEIL_ROLL = 1.0     # the "as good as yours" search: every searched mod at its full roll
+
+
+def armour_type(base: str) -> list[str] | None:
+    """['ev'] for an evasion base, ['ar', 'es'] for an armour/energy shield one; None for anything else."""
+    d = DEFENCES.get(base)
+    if not d or not any(d) or not str(CATEGORIES.get(base, "")).startswith("armour."):
+        return None
+    return [k for k, v in zip(("ar", "ev", "es"), d) if v]
 # Low-value mods: they don't move a rare's price, so they're left out of the search (shown as "not searched").
 # Requiring them only narrows the search to the few items that happen to share them (a +2 melee glove with
 # "life per enemy killed" in its pool found one 45 div listing). Kept when an item has almost nothing else.
@@ -129,6 +141,16 @@ class StatIndex:
                 if e["id"] not in ids:
                     ids.append(e["id"])
         self.by_kind = idx
+        # Armour and weapons carry LOCAL versions of some mods (they change the item's own evasion, armour, attack
+        # speed...). The trade site lists those as separate stats, "#% increased Evasion Rating (Local)". Item text
+        # never says "(Local)", so an evasion helmet's mod was searched as the global stat that only jewellery has:
+        # that filter matched nothing and silently used up the search's one allowed miss.
+        local: dict[str, dict[str, list[str]]] = {}
+        for kind, texts in idx.items():
+            for text, ids in texts.items():
+                if text.endswith(" (Local)"):
+                    local.setdefault(kind, {})[text[:-8]] = ids
+        self.local = local
         # Some stat texts contain fixed numbers ("... against Enemies within 2m"). A mod line's numbers all turn into
         # "#", so those texts never matched. Index them a second time with their fixed numbers as "#" too, and
         # remember which "#" are the mod's own values (True) and which were fixed (False).
@@ -211,6 +233,11 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
             # a fractured/desecrated mod is the same stat on other listings as a normal one: accept either
             explicit = index.by_kind.get("explicit", {}).get(template(m["line"])[0]) or index.lit.get("explicit", {}).get(template(m["line"])[0], ([],))[0]
             m = {**m, "ids": [i for i in m["ids"] + explicit if i]}
+        if m and str(CATEGORIES.get(item["base"], "")).startswith(("armour.", "weapon.")):
+            loc = getattr(index, "local", {})
+            ids = [i for k in dict.fromkeys([m["kind"], "explicit"]) for i in loc.get(k, {}).get(template(m["line"])[0], [])]
+            if ids:                    # armour and weapons: the item's own (local) version of the stat
+                m = {**m, "ids": list(dict.fromkeys(ids))}
         (matched if m else unmatched).append(m or line)
     # The same stat twice (a fractured "37% increased Evasion Rating" plus a normal 54%) is ONE stat on other
     # listings (91%); searching both as separate filters let any evasion helmet count twice in the count group.
@@ -306,6 +333,13 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     }
     if not cat:                              # unknown base (e.g. a new league's): fall back to the exact base type
         base["type"] = item["base"]
+    # Armour type: an evasion helmet is compared with evasion helmets. Of the ten cheapest comparables for evasion
+    # helmets and coats, only one or two were evasion: the rest were energy shield and armour pieces that happened
+    # to share life and resistances, which other builds buy and which sell for less or more for their own reasons.
+    kind = armour_type(item["base"])
+    typed = {d: ({"min": 1} if d in kind else {"max": 0}) for d in ("ar", "ev", "es")} if kind else None
+    if typed:
+        base["filters"]["equipment_filters"] = {"filters": typed}
     # Twink gear: strong mods on a low-level item sell for far more than the same mods at level 80, because few
     # items that good can be worn that early. Below level 70, compare only with items a character of that level
     # can wear (the trade site's level requirement filter).
@@ -324,6 +358,16 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     # Main search: may miss one of the other mods when there are 3 or more (rare items with every mod at 80%+ of
     # yours are rare too, and the trade site limits how many searches a player may run). Weapons: 85% of the DPS.
     strict = search(1 if n >= 3 else 0, 0.85)
+    # "As good as yours": every searched mod required at its full roll (weapons: the full DPS). The cheapest of
+    # those is what a buyer would pay for an item at least this good: the top of the item's price range, where
+    # the main search's cheapest listing is the bottom. Often nothing matches: then nothing as good is for sale.
+    cval = lambda m: {"value": {"min": min_value(m, CEIL_ROLL)}} if m["value"] else {}
+    cstats = [{"type": "and", "filters": [{"id": m["ids"][0], **cval(m), "disabled": False}]} if len(m["ids"]) == 1
+              else {"type": "count", "value": {"min": 1}, "filters": [{"id": i, **cval(m), "disabled": False} for i in m["ids"]]} for m in picked]
+    cfilt = {**base["filters"]}
+    if pdps:
+        cfilt["equipment_filters"] = {"filters": {"pdps": {"min": math.floor(pdps)}}}
+    ceil = {"query": {**base, "filters": cfilt, "stats": cstats}, "sort": {"price": "asc"}} if picked or pdps else None
     # Wider search when the main one finds fewer than 3: the two strongest mods ("anchors", e.g. life and total
     # resistance on armour) are required and any one of the rest. "About half of the mods" let 748 helmets with
     # two evasion rolls and mana match a 91% res / 120 life helmet, all priced at 1c. Weapons: 75% of the DPS.
@@ -373,8 +417,11 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     if pdps:
         shown.insert(0, {"text": f"{pdps:g} physical DPS", "min": math.floor(pdps * 0.85), "pseudo": False, "level": False, "pdps": True})
     keyed = picked + ([{"ids": ["pdps"], "value": pdps, "line": "pdps"}] if pdps else [])   # the price-sharing key includes DPS
+    if kind:      # ... and the armour type, so an evasion helmet's price isn't shared with an energy shield one's
+        keyed.append({"ids": ["type-" + "-".join(kind)], "value": None, "line": "type"})
+        shown.insert(0, {"text": "Armour type: " + " and ".join(DEF_NAMES[d] for d in kind) + " only", "min": None, "pseudo": False, "level": False, "type": True})
     if req_max:   # ... and the level cap (5-level steps), so twink prices aren't shared with endgame ones
         keyed.append({"ids": ["req"], "value": req_max // 5 * 5, "line": "req"})
         shown.insert(0, {"text": f"Level requirement {req_max} or lower", "min": None, "pseudo": False, "level": False, "req": True})
-    return {"strict": strict, "loose": loose, "widest": widest, "matched": keyed, "unmatched": unmatched,
+    return {"strict": strict, "loose": loose, "widest": widest, "ceil": ceil, "matched": keyed, "unmatched": unmatched,
             "category": cat, "filters": shown}

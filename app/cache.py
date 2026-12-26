@@ -35,11 +35,26 @@ def cheap_end(prices: list[float]) -> float | None:
     return s[0]
 
 
+WALL = 1.5   # listings priced within 1.5x of the cheapest real one stand "at the same price"
+
+
+def wall(prices: list[float]) -> int:
+    """How many listings sit at about the cheapest price. One lone cheap listing is a seller's guess; five within
+    1.5x of each other is a price the market agrees on."""
+    low = cheap_end(prices)
+    return sum(1 for p in prices if low is not None and low <= p <= low * WALL)
+
+
 class PriceCache:
     def __init__(self, path: Path, ttl: int = 3600 * 24):
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.executescript(SCHEMA)
+        have = {r[1] for r in self.db.execute("pragma table_info(contrib)")}
+        for col, kind in (("total", "integer"), ("ceil", "text"), ("ctotal", "integer")):   # added later: old rows keep NULL
+            if col not in have:
+                self.db.execute(f"alter table contrib add column {col} {kind}")
+        self.db.commit()
         self.ttl = ttl
 
     @staticmethod
@@ -47,25 +62,38 @@ class PriceCache:
         # store a salted hash, never the IP: enough to count distinct contributors
         return hashlib.sha256((salt + ip).encode()).hexdigest()[:16]
 
-    def add(self, key: str, league: str, who: str, prices: list[float]) -> None:
+    def add(self, key: str, league: str, who: str, prices: list[float], total: int | None = None,
+            ceil: list[float] | None = None, ctotal: int | None = None) -> None:
+        """total = how many listings the search matched in all. ceil = asking prices of items at least as good
+        (the "as good as yours" search), ctotal = how many of those exist; None when that search wasn't run."""
         clean = sorted(p for p in prices if 0 < p < 100000)[:40]
         if not clean:
             return
-        self.db.execute("insert or replace into contrib values (?,?,?,?,?)",
-                        (key, league, who, time.time(), ",".join(f"{p:.4f}" for p in clean)))
+        top = sorted(p for p in (ceil or []) if 0 < p < 100000)[:40]
+        self.db.execute("insert or replace into contrib (key, league, who, at, prices, total, ceil, ctotal) values (?,?,?,?,?,?,?,?)",
+                        (key, league, who, time.time(), ",".join(f"{p:.4f}" for p in clean), total,
+                         ",".join(f"{p:.4f}" for p in top) if ceil is not None else None, ctotal))
         self.db.commit()
 
     def get(self, key: str, league: str) -> dict | None:
-        rows = self.db.execute("select prices, at from contrib where key=? and league=? and at>?",
+        rows = self.db.execute("select prices, at, total, ceil, ctotal from contrib where key=? and league=? and at>? order by at desc",
                                (key, league, time.time() - self.ttl)).fetchall()
         if not rows:
             return None
-        # each contributor's own median, then the median of those: one bad actor can't drag it far
-        per = [cheap_end([float(x) for x in p.split(",")]) for p, _ in rows]
-        listings = sum(len(p.split(",")) for p, _ in rows)
-        return {"div": statistics.median(per), "contributors": len(rows), "listings": listings,
-                "spread": (max(per) - min(per)) / statistics.median(per) if len(per) > 1 else None,
-                "updated": max(at for _, at in rows)}
+        # each contributor's own cheapest real listing, then the median of those: one bad actor can't drag it far
+        lists = [[float(x) for x in p.split(",")] for p, *_ in rows]
+        per = [cheap_end(l) for l in lists]
+        listings = sum(len(l) for l in lists)
+        out = {"div": statistics.median(per), "contributors": len(rows), "listings": listings,
+               "spread": (max(per) - min(per)) / statistics.median(per) if len(per) > 1 else None,
+               "updated": max(r[1] for r in rows),
+               # the newest search's evidence, for the confidence rating
+               "wall": wall(lists[0]), "seen": len(lists[0]), "total": next((r[2] for r in rows if r[2] is not None), None)}
+        tops = [(cheap_end([float(x) for x in r[3].split(",")]) if r[3] else None, r[4]) for r in rows if r[3] is not None]
+        if tops:    # someone ran the "as good as yours" search: its cheapest listing (None = nothing that good is listed)
+            found = [t for t, _ in tops if t is not None]
+            out["ceil"] = {"div": statistics.median(found) if found else None, "total": tops[0][1]}
+        return out
 
     def prune(self) -> int:
         cur = self.db.execute("delete from contrib where at<?", (time.time() - self.ttl,))

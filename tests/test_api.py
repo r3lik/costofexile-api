@@ -547,3 +547,82 @@ def test_upgrades_count_implicits_but_never_rune_life_or_res(client):
     hood = {"base": "Woven Cap", "rarity": "rare", "quality": 20, "mods": ["54% increased Evasion Rating"], "imp": []}
     from app import upgrades
     assert upgrades.equipped({**hood, "rmods": ["18% increased Armour, Evasion and Energy Shield"]})["ev"] > upgrades.equipped(hood)["ev"]
+
+
+HOOD = {"base": "Woven Cap", "rarity": "rare", "quality": 20, "mods": ["Fractured: 37% increased Evasion Rating", "54% increased Evasion Rating",
+        "+38% to Fire Resistance", "+37% to Lightning Resistance", "+120 to maximum Life"]}
+
+
+def test_armour_mods_use_the_local_stat(client):
+    """An evasion helmet's "% increased Evasion Rating" is the trade site's "(Local)" stat. Searched as the global
+    one (jewellery only) it matched nothing and used up the search's one allowed miss."""
+    r = client.post("/v1/query", json={"league": "Standard", "item": HOOD}).json()
+    ids = [f["id"] for g in r["strict"]["query"]["stats"] for f in g["filters"]]
+    assert "explicit.stat_124859000" in ids and "fractured.stat_124859000" in ids and "explicit.stat_2106365538" not in ids
+    # jewellery keeps the global stat
+    ring = client.post("/v1/query", json={"league": "Standard", "item": {"base": "Gold Ring", "mods": ["24% increased Evasion Rating", "+60 to maximum Life"]}}).json()
+    rid = [f["id"] for g in ring["strict"]["query"]["stats"] for f in g["filters"]]
+    assert "explicit.stat_2106365538" in rid and "explicit.stat_124859000" not in rid
+
+
+def test_rares_are_compared_within_their_armour_type(client):
+    r = client.post("/v1/query", json={"league": "Standard", "item": HOOD}).json()
+    for name in ("strict", "loose", "ceil"):
+        assert r[name]["query"]["filters"]["equipment_filters"]["filters"] == {"ar": {"max": 0}, "ev": {"min": 1}, "es": {"max": 0}}, name
+    assert r["filters"][0]["type"] and "evasion" in r["filters"][0]["text"]
+    # the armour type is part of the price key: an evasion helmet's price isn't shared with an energy shield one's
+    tiara = client.post("/v1/query", json={"league": "Standard", "item": {**HOOD, "base": "Sorcerous Tiara", "mods": HOOD["mods"][2:]}}).json()
+    cap = client.post("/v1/query", json={"league": "Standard", "item": {**HOOD, "mods": HOOD["mods"][2:]}}).json()
+    assert tiara["key"] != cap["key"] and tiara["strict"]["query"]["filters"]["equipment_filters"]["filters"]["es"] == {"min": 1}
+    # rings and weapons have no armour type
+    ring = client.post("/v1/query", json={"league": "Standard", "item": {"base": "Gold Ring", "mods": ["+60 to maximum Life"]}}).json()
+    assert "equipment_filters" not in ring["strict"]["query"]["filters"]
+    xbow = client.post("/v1/query", json={"league": "Standard", "item": {**CROSSBOW, "quality": 20}}).json()
+    assert list(xbow["strict"]["query"]["filters"]["equipment_filters"]["filters"]) == ["pdps"]
+
+
+def test_as_good_as_yours_search(client):
+    """The top of the price range: every searched mod required at its full roll."""
+    r = client.post("/v1/query", json={"league": "Standard", "item": HOOD}).json()
+    c = r["ceil"]["query"]["stats"]
+    assert all(g["type"] in ("and", "count") and (g["type"] == "and" or g["value"]["min"] == 1) for g in c)
+    mins = {f["id"]: f["value"]["min"] for g in c for f in g["filters"]}
+    assert mins["pseudo.pseudo_total_life"] == 120 and mins["pseudo.pseudo_total_elemental_resistance"] == 75 and mins["explicit.stat_124859000"] == 91
+    strict = {f["id"]: f["value"]["min"] for g in r["strict"]["query"]["stats"] for f in g["filters"]}
+    assert strict["pseudo.pseudo_total_life"] == 96
+    xbow = client.post("/v1/query", json={"league": "Standard", "item": {**CROSSBOW, "quality": 20}}).json()
+    assert xbow["ceil"]["query"]["filters"]["equipment_filters"]["filters"]["pdps"]["min"] > xbow["strict"]["query"]["filters"]["equipment_filters"]["filters"]["pdps"]["min"]
+
+
+def test_shared_price_carries_its_evidence(client):
+    """Confidence needs more than a count: how many listings stand at the price, how many matched in all, and
+    what an item at least as good costs."""
+    key = client.post("/v1/query", json={"league": "Standard", "item": HOOD}).json()["key"]
+    client.post("/v1/prices", json={"key": key, "league": "Standard", "prices": [0.2, 1, 1, 1.2, 1.4, 3, 5], "total": 240, "ceil": [4, 6], "ctotal": 2})
+    c = client.post("/v1/query", json={"league": "Standard", "item": HOOD}).json()["cached"]
+    assert c["div"] == 1 and c["wall"] == 4 and c["seen"] == 7 and c["total"] == 240 and c["ceil"] == {"div": 4, "total": 2}
+    # an old helper sends prices only: no ceiling claimed
+    k2 = client.post("/v1/query", json={"league": "Standard", "item": {**HOOD, "mods": HOOD["mods"][2:]}}).json()["key"]
+    client.post("/v1/prices", json={"key": k2, "league": "Standard", "prices": [1, 2]})
+    c2 = client.get(f"/v1/prices/{k2}", params={"league": "Standard"}).json()
+    assert "ceil" not in c2 and c2["total"] is None and c2["wall"] == 1
+    # the search ran and found nothing as good
+    client.post("/v1/prices", json={"key": k2, "league": "Standard", "prices": [1, 2], "ceil": [], "ctotal": 0})
+    assert client.get(f"/v1/prices/{k2}", params={"league": "Standard"}).json()["ceil"] == {"div": None, "total": 0}
+
+
+def test_listings_that_leave_are_counted(client):
+    """Seen in one pricing search, missing from the next although cheap enough to still be in it: bought, taken
+    down or re-priced. Listings merely pushed out by cheaper ones don't count."""
+    key = client.post("/v1/query", json={"league": "Standard", "item": HOOD}).json()["key"]
+    L = lambda i, d: {"iid": f"id{i}", "base": "Woven Cap", "div": d, "mods": {"e": ["+120 to maximum [Life]"]}}
+    post = lambda ls, mode="strict": client.post("/v1/market", json={"league": "Standard", "base": "Woven Cap", "grp": "S" + str(len(ls)), "key": key, "mode": mode, "listings": ls}).json()
+    assert post([L(1, 1), L(2, 1.2), L(3, 2), L(4, 5)])["gone"] == 0
+    # 1 and 3 left; 4 (5 div) is above this run's dearest listing (3 div): it may just have been pushed out
+    assert post([L(2, 1.2), L(5, 1.5), L(6, 3)])["gone"] == 2
+    left = client.post("/v1/query", json={"league": "Standard", "item": HOOD}).json()["left"]
+    assert left["n"] == 2 and left["div"] == 1.5
+    # another search form for the same item keeps its own list
+    assert post([L(9, 1)], mode="loose")["gone"] == 0
+    # without a key (upgrade searches aren't cheapest-first) nothing is tracked
+    assert client.post("/v1/market", json={"league": "Standard", "base": "Woven Cap", "grp": "U", "listings": [L(7, 1)]}).json()["gone"] == 0

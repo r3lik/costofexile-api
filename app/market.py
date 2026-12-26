@@ -11,6 +11,11 @@ many searches (recent ones weigh more: half as much after 2 weeks) gives, per it
   lift >= 3  -> the mod decides the price (key: always require it)
 The search builder uses these once a mod has been seen in enough searches; until then it uses the hand-made lists.
 No numpy: medians of medians are robust to bait listings and cheap to compute.
+
+Gone listings: a pricing search returns an item's ten cheapest comparables. When the same search runs again and a
+listing that was among them is missing, although it was cheap enough to still be in the ten, it was bought,
+taken down or re-priced. Asking prices say what sellers hope for; a listing that left at its price is the closest
+thing to a sale the trade site lets anyone see. Kept per search key: how many left recently and at what price.
 """
 from __future__ import annotations
 
@@ -30,6 +35,8 @@ KEEP_DAYS = 60          # long enough to see trends; lifts are price RATIOS with
 MIN_SEARCHES = 8        # a mod's lift is used only after it showed up (with and without) in this many searches
 FILLER_LIFT = 1.15      # at most +15%: doesn't move the price
 KEY_LIFT = 3.0          # 3x or more: decides the price
+GONE_DAYS = 14          # "left the market recently" looks this far back
+SEEN_DAYS = 7           # a listing not seen for longer is forgotten rather than counted as gone
 
 
 TAG2, TAG1 = re.compile(r"\[[^\]|]*\|([^\]]*)\]"), re.compile(r"\[([^\]|]*)\]")
@@ -67,6 +74,10 @@ class Market:
             CREATE INDEX IF NOT EXISTS obs_cat ON obs (league, cat);
             CREATE TABLE IF NOT EXISTS learned (league TEXT NOT NULL, cat TEXT NOT NULL, mod TEXT NOT NULL,
                 lift REAL NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (league, cat, mod));
+            CREATE TABLE IF NOT EXISTS seen (league TEXT NOT NULL, key TEXT NOT NULL, iid TEXT NOT NULL, div REAL NOT NULL,
+                first REAL NOT NULL, last REAL NOT NULL, PRIMARY KEY (league, key, iid));
+            CREATE TABLE IF NOT EXISTS gone (league TEXT NOT NULL, key TEXT NOT NULL, iid TEXT NOT NULL, div REAL NOT NULL,
+                at REAL NOT NULL, stayed REAL NOT NULL, PRIMARY KEY (league, key, iid));
             """)
             self.db.commit()
         self.cache: dict[str, dict[str, dict[str, tuple[float, int]]]] = {}   # league -> cat -> mod -> (lift, n)
@@ -76,7 +87,7 @@ class Market:
     def add(self, league: str, cat: str, grp: str, listings: list[dict]) -> int:
         """Store one search's listings. grp = the trade search id (listings of one search are compared together)."""
         day, rows = int(time.time() // 86400), []
-        for l in listings[:20]:
+        for l in listings[:30]:
             div, iid = l.get("div"), str(l.get("iid") or "")[:80]
             if not isinstance(div, (int, float)) or not (0 < div < 100000) or not iid:
                 continue
@@ -90,9 +101,42 @@ class Market:
                 self.db.commit()
         return len(rows)
 
+    def track(self, league: str, key: str, listings: list[dict], now: float | None = None) -> int:
+        """One pricing search's listings (its cheapest ten), for one search key. Returns how many listings seen by
+        an earlier run of the same search have left. A listing counts as gone only if it was priced at or under the
+        dearest listing in this run: otherwise it may simply have been pushed out of the ten by cheaper ones."""
+        now = now or time.time()
+        cur = {str(l.get("iid") or "")[:80]: float(l["div"]) for l in listings[:30]
+               if isinstance(l.get("div"), (int, float)) and 0 < l["div"] < 100000 and l.get("iid")}
+        if not cur:
+            return 0
+        window = max(cur.values())
+        with self.lock:
+            prev = self.db.execute("SELECT iid, div, first, last FROM seen WHERE league = ? AND key = ?", (league, key)).fetchall()
+            left = [(league, key, iid, div, now, now - first) for iid, div, first, last in prev
+                    if iid not in cur and div <= window and last >= now - SEEN_DAYS * 86400]
+            self.db.executemany("INSERT OR REPLACE INTO gone VALUES (?,?,?,?,?,?)", left)
+            self.db.execute("DELETE FROM seen WHERE league = ? AND key = ?", (league, key))
+            first = {iid: f for iid, _, f, _ in prev}
+            self.db.executemany("INSERT INTO seen VALUES (?,?,?,?,?,?)",
+                                [(league, key, iid, div, first.get(iid, now), now) for iid, div in cur.items()])
+            self.db.commit()
+        return len(left)
+
+    def left(self, league: str, key: str) -> dict | None:
+        """Listings that left this search's cheapest ten in the last two weeks: how many, and their median price."""
+        with self.lock:
+            rows = self.db.execute("SELECT div, at FROM gone WHERE league = ? AND key LIKE ? AND at > ?",
+                                   (league, key + "|%", time.time() - GONE_DAYS * 86400)).fetchall()
+        if not rows:
+            return None
+        return {"n": len(rows), "div": statistics.median(d for d, _ in rows), "last": max(a for _, a in rows)}
+
     def prune(self) -> None:
         with self.lock:
             self.db.execute("DELETE FROM obs WHERE day < ?", (int(time.time() // 86400) - KEEP_DAYS,))
+            self.db.execute("DELETE FROM seen WHERE last < ?", (time.time() - SEEN_DAYS * 86400,))
+            self.db.execute("DELETE FROM gone WHERE at < ?", (time.time() - KEEP_DAYS * 86400,))
             self.db.commit()
 
     # --- learning ---

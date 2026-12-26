@@ -14,9 +14,8 @@ import json
 import re
 from pathlib import Path
 
-from .stats import CATEGORIES, LEVEL_RE, PSEUDO_PARTS, template, weapon_pdps
+from .stats import CATEGORIES, DEFENCES, LEVEL_RE, PSEUDO_PARTS, template, weapon_pdps
 
-DEFENCES: dict[str, list[float]] = json.loads((Path(__file__).parent / "assets" / "defences.json").read_text())
 RES_PARTS = {k: v for k, v in PSEUDO_PARTS.items() if "Resistance" in k}
 
 # "+# to Spirit" in every form an item can carry it (global and local ids; normal, implicit, fractured, desecrated,
@@ -143,6 +142,8 @@ def bare_group(index, goal: str, target: float) -> dict | None:
             add(text, w, ("explicit", "implicit", "fractured") if w == 1 else ("explicit", "implicit"))
     if goal == "all":
         add(ES_T, 1, ("explicit",))
+        for i in getattr(index, "local", {}).get("explicit", {}).get(ES_T, []):     # on armour the mod is the local stat
+            f.append({"id": i, "value": {"weight": 1}, "disabled": False})
     return {"type": "weight", "value": {"min": target}, "filters": f} if f else None
 
 
@@ -255,7 +256,7 @@ def score(item: dict, goal: str, listings: list[dict]) -> list[dict]:
     # ("r") never count toward life or resistances; "n" are enchantments (permanent, e.g. from corruption).
     kinds = ("i", "e", "f", "d", "n", "c") if whole(item) else ("e", "f", "d", "c")
     out = []
-    for l in listings[:20]:
+    for l in listings[:30]:
         mods = l.get("mods") if isinstance(l.get("mods"), dict) else {}
         lines = [x for k in kinds for x in (mods.get(k) or [])]
         s = item_stats(str(l.get("base") or ""), lines, TRADE_Q, l.get("ext") if isinstance(l.get("ext"), dict) else None, runes=mods.get("r") or [])

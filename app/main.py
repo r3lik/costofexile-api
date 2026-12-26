@@ -106,6 +106,9 @@ class PricesIn(BaseModel):
     key: str = Field(min_length=16, max_length=40)
     league: str = Field(max_length=60)
     prices: list[float] = Field(min_length=1, max_length=40)  # asking prices in Divine Orbs
+    total: Optional[int] = Field(default=None, ge=0, le=1_000_000)         # how many listings the search matched
+    ceil: Optional[list[float]] = Field(default=None, max_length=40)       # the "as good as yours" search's prices
+    ctotal: Optional[int] = Field(default=None, ge=0, le=1_000_000)
 
 
 # --- per-visitor rate limit (in memory; one replica) -------------------------------------
@@ -169,9 +172,9 @@ def query(body: QueryIn, req: Request):
     key = fingerprint(q["category"] or body.item.base, q["matched"])
     return {"key": key, "matched": [m["line"] for m in q["matched"]], "unmatched": q["unmatched"],
             "category": q["category"], "filters": q["filters"],
-            "strict": q["strict"], "loose": q["loose"], "widest": q["widest"],
+            "strict": q["strict"], "loose": q["loose"], "widest": q["widest"], "ceil": q["ceil"],
             "url": {"strict": trade_url(body.league, q["strict"]), "loose": trade_url(body.league, q["loose"])},
-            "cached": prices.get(key, body.league)}
+            "cached": prices.get(key, body.league), "left": market.left(body.league, key)}
 
 
 @app.post("/v1/query/batch")
@@ -186,8 +189,8 @@ def query_batch(body: BatchIn, req: Request):
         key = fingerprint(q["category"] or it.base, q["matched"])
         out.append({"key": key, "matched": len(q["matched"]), "unmatched": q["unmatched"],
                     "category": q["category"], "filters": q["filters"],
-                    "strict": q["strict"], "loose": q["loose"], "widest": q["widest"], "url": trade_url(body.league, q["strict"]),
-                    "cached": prices.get(key, body.league)})
+                    "strict": q["strict"], "loose": q["loose"], "widest": q["widest"], "ceil": q["ceil"], "url": trade_url(body.league, q["strict"]),
+                    "cached": prices.get(key, body.league), "left": market.left(body.league, key)})
     return {"items": out}
 
 
@@ -195,7 +198,10 @@ class MarketIn(BaseModel):
     league: str = Field(max_length=80)
     base: str = Field(max_length=80)
     grp: str = Field(min_length=1, max_length=80)          # the trade search id: its listings are compared together
-    listings: list[dict] = Field(default_factory=list, max_length=20)
+    listings: list[dict] = Field(default_factory=list, max_length=30)
+    # pricing searches only (cheapest first): the item's price key and which search ran, to notice listings that leave
+    key: Optional[str] = Field(default=None, min_length=16, max_length=40)
+    mode: Optional[str] = Field(default=None, max_length=10)
 
 
 @app.post("/v1/market")
@@ -205,7 +211,8 @@ def market_add(body: MarketIn, req: Request):
     cat = CATEGORIES.get(body.base)
     if not cat:
         return {"stored": 0}
-    return {"stored": market.add(body.league, cat, body.grp, body.listings)}
+    gone = market.track(body.league, f"{body.key}|{body.mode or 'strict'}", body.listings) if body.key else 0
+    return {"stored": market.add(body.league, cat, body.grp, body.listings), "gone": gone}
 
 
 @app.get("/v1/market/learned")
@@ -239,7 +246,7 @@ def upgrade_query(body: UpgradeIn, req: Request):
 class ScoreIn(BaseModel):
     item: Item
     goal: str = Field(max_length=10)
-    listings: list[dict] = Field(default_factory=list, max_length=20)
+    listings: list[dict] = Field(default_factory=list, max_length=30)
 
 
 @app.post("/v1/upgrades/score")
@@ -263,7 +270,7 @@ def get_price(key: str, league: str, req: Request, resp: Response):
 @app.post("/v1/prices", status_code=204)
 def add_price(body: PricesIn, req: Request):
     limit(req, 30, 60)
-    prices.add(body.key, body.league, PriceCache.who(client_ip(req), SALT), body.prices)
+    prices.add(body.key, body.league, PriceCache.who(client_ip(req), SALT), body.prices, body.total, body.ceil, body.ctotal)
     return Response(status_code=204)
 
 
