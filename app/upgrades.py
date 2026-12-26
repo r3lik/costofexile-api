@@ -10,7 +10,7 @@ import json
 import re
 from pathlib import Path
 
-from .stats import CATEGORIES, PSEUDO_PARTS, template, weapon_pdps
+from .stats import CATEGORIES, LEVEL_RE, PSEUDO_PARTS, template, weapon_pdps
 
 DEFENCES: dict[str, list[float]] = json.loads((Path(__file__).parent / "assets" / "defences.json").read_text())
 RES_PARTS = {k: v for k, v in PSEUDO_PARTS.items() if "Resistance" in k}
@@ -95,7 +95,7 @@ def item_stats(base: str, lines: list[str], quality: float = 0, ext: dict | None
     return out
 
 
-def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res: bool, no_uniques: bool = False) -> dict:
+def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res: bool, no_uniques: bool = False, index=None) -> dict:
     """The trade search for one slot. gain = 0.2 for 'at least +20%'. budget_ex = max price in exalted equivalent."""
     if goal not in GOALS:
         raise ValueError("unknown goal")
@@ -123,6 +123,20 @@ def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res:
     # Boots without movement speed are useless: boot upgrades keep at least the speed you have (10% minimum)
     if cat == "armour.boots" and goal != "ms":
         stats.append({"id": "pseudo.pseudo_increased_movement_speed", "value": {"min": int(max(now["ms"], 10))}, "disabled": False})
+    # "+N to Level of all X Skills" on the equipped item: an upgrade without it would gut the build, so require at
+    # least the same levels of the same skills (in any form: normal, fractured, desecrated...)
+    if index is not None:
+        for raw in item.get("mods") or []:
+            line = PREFIX.sub("", plain(raw))
+            if not LEVEL_RE.search(line):
+                continue
+            m = index.match(line)
+            if not m or not m.get("value"):
+                continue
+            t = template(m["line"])[0]
+            ids = list(dict.fromkeys(m["ids"] + [i for k in ("explicit", "fractured", "desecrated", "implicit", "rune")
+                                                 for i in index.by_kind.get(k, {}).get(t, [])]))
+            groups.append({"type": "count", "value": {"min": 1}, "filters": [{"id": i, "value": {"min": int(m["value"])}, "disabled": False} for i in ids]})
     spirit_min = target if goal == "spirit" else now["spirit"]   # never suggest losing spirit: builds depend on it
     if spirit_min > 0:
         groups.append({"type": "count", "value": {"min": 1}, "filters": [{"id": i, "value": {"min": int(spirit_min)}, "disabled": False} for i in SPIRIT_IDS]})

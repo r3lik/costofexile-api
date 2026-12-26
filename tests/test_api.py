@@ -465,3 +465,13 @@ def test_boot_upgrades_keep_movement_speed(client):
     slow = client.post("/v1/upgrades/query", json={"league": "Standard", "item": {**boots, "mods": ["+119 to maximum Life"]}, "goal": "life", "gain": 0.05}).json()["query"]["query"]
     f2 = {x["id"]: x["value"]["min"] for g in slow["stats"] if g["type"] == "and" for x in g["filters"]}
     assert f2["pseudo.pseudo_increased_movement_speed"] == 10
+
+
+def test_upgrades_keep_skill_levels():
+    from app import main
+    bow = {"base": "Bloodstone Amulet", "rarity": "rare", "mods": ["+2 to Level of all Projectile Skills", "+60 to maximum Life"]}
+    q = main.upgrades.build(bow, "all", 0.05, None, True, index=main.stats)["query"]["query"]
+    lv = [g for g in q["stats"] if g["type"] == "count" and any("Level" in str(f) or f["value"]["min"] == 2 for f in g["filters"])]
+    assert lv and all(f["value"]["min"] == 2 for f in lv[0]["filters"])
+    plain = main.upgrades.build({**bow, "mods": ["+60 to maximum Life"]}, "all", 0.05, None, True, index=main.stats)["query"]["query"]
+    assert not [g for g in plain["stats"] if g["type"] == "count"]

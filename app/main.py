@@ -226,7 +226,7 @@ class UpgradeIn(BaseModel):
 def upgrade_query(body: UpgradeIn, req: Request):
     limit(req, 60, 60)
     try:
-        q = upgrades.build(body.item.model_dump(), body.goal, body.gain, body.budget_ex, body.keep_res, body.no_uniques)
+        q = upgrades.build(body.item.model_dump(), body.goal, body.gain, body.budget_ex, body.keep_res, body.no_uniques, index=stats)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {**q, "url": trade_url(body.league, q["query"])}
