@@ -11,6 +11,7 @@ because a shared character never changes.
 from __future__ import annotations
 
 import base64
+import re
 import html
 import json
 import zlib
@@ -57,7 +58,11 @@ def summary(p: dict) -> dict:
     when = ""
     if isinstance(p.get("at"), (int, float)):
         when = datetime.fromtimestamp(p["at"] / 1000, timezone.utc).strftime("%-d %b %Y")
-    return {"name": _clip(c.get("name") or "A character", 28), "meta": " · ".join(b for b in bits if b),
+    name = _clip(c.get("name") or "", 28)
+    # unnamed characters carry the site's fallback name ("Witchhunter · Lv 88"): don't repeat it next to the build
+    fallback = not name or bool(re.fullmatch(r".+ · Lv \d+", name))
+    return {"name": name if not fallback else (cls or "A character"), "fallback": fallback,
+            "meta": " · ".join(b for b in bits if b),
             "level": level, "cls": cls, "base_cls": base_cls,
             "league": league, "hc": league.startswith("HC "), "value": value, "when": when,
             "items": len(c.get("items") or []), "died": bool(p.get("died") or c.get("diedInHC"))}
@@ -66,7 +71,7 @@ def summary(p: dict) -> dict:
 def page(sid: str, p: dict, base: str) -> str:
     s = summary(p)
     who = " ".join(x for x in [f"Lv {s['level']}" if s["level"] else "", s["cls"]] if x)
-    title = f"{s['name']}, {who}" if who else s["name"]
+    title = who if s["fallback"] and who else f"{s['name']}, {who}" if who else s["name"]
     title += f": {s['value']} of gear" if s["value"] else " on CostofExile"
     desc = " · ".join(x for x in [s["meta"], s["league"], f"{s['items']} items priced at market value"] if x)
     if s["died"]:
@@ -141,10 +146,13 @@ def card(p: dict) -> bytes:
             d.text((bx + 16, y + 17), "Level", font=f_l, fill=INK2)
             d.text((bx + 28 + lw, y + 2), str(s["level"]), font=f_n, fill=acc)
             bx = box[2] + 22
-        if s["cls"]:
+        if s["cls"] and not s["fallback"]:   # an unnamed character already shows its ascendancy as the name
             f_c = _fit(d, s["cls"], "Fontin-SmallCaps.ttf", 48, None, x + max_w - bx)
             d.text((bx, y + 2), s["cls"], font=f_c, fill=INK)
             bx += d.textlength(s["cls"], font=f_c) + 16
+        if s["base_cls"] and s["fallback"]:
+            d.text((bx, y + 17), s["base_cls"], font=_font("Fontin-SmallCaps.ttf", 30), fill=INK3)
+        elif s["cls"] and not s["fallback"]:
             if s["base_cls"] and bx + d.textlength(s["base_cls"], font=_font("Fontin-SmallCaps.ttf", 30)) < x + max_w:
                 d.text((bx, y + 17), s["base_cls"], font=_font("Fontin-SmallCaps.ttf", 30), fill=INK3)
         y += 72
