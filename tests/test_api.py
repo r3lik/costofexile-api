@@ -201,3 +201,19 @@ def test_price_rule_few_listings_median_many_cheap_end():
     assert cheap_end([0.2, 0.25, 0.3]) == pytest.approx(0.25)
     assert cheap_end([1, 1, 1, 2, 4, 4, 5]) == 1                 # 6+: cheapest half (4): 1, 1, 1, 2
     assert cheap_end([]) is None
+
+
+def test_price_history_keeps_one_price_per_item_per_day(client):
+    import app.main as main
+    snap = {"league": "HC Test", "rates": {"exalted": 110, "chaos": 19},
+            "uniques": [{"name": "Rakiata's Flow", "baseType": "Leather Vest", "primaryValue": 2.5}],
+            "currency": [{"id": "divine", "div": 1}]}
+    main.history.record(snap, day="2026-12-20")
+    snap["uniques"][0]["primaryValue"] = 3.0
+    main.history.record(snap, day="2026-12-21")
+    main.history.record(snap, day="2026-12-21")          # same day again: replaced, not duplicated
+    assert main.history.has("HC Test", "2026-12-21")
+    r = client.get("/v1/history", params={"league": "HC Test", "keys": "u:Rakiata's Flow|Leather Vest,c:divine", "days": 400}).json()
+    assert r["series"]["u:Rakiata's Flow|Leather Vest"] == {"2026-12-20": 2.5, "2026-12-21": 3.0}
+    assert r["rates"]["2026-12-21"] == [110, 19] and r["days"] == ["2026-12-20", "2026-12-21"]
+    assert client.get("/v1/history", params={"league": "x" * 61}).status_code == 400

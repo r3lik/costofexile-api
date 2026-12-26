@@ -9,6 +9,7 @@
   GET  /v1/share/{id}            fetch it back (links last a year) + its view count
   POST /v1/share/{id}/view       count a view (once a day per visitor)
   GET  /c/{id}, /c/{id}.png      link preview page + card image (served as s.costofexile.com/<id>)
+  GET  /v1/history               daily uniques/currency prices for a league (value-over-time charts)
 
 This server never logs in to GGG and never runs trade searches. It only reads the public, static
 stat list (once a day) and stores prices that users' browsers send it.
@@ -33,6 +34,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from .cache import PriceCache
+from .history import PriceHistory
 from .shares import ShareStore
 from . import preview
 from .stats import StatIndex, build_query
@@ -54,6 +56,7 @@ app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["GET", 
 stats = StatIndex(DATA / "stats.json", UA)
 prices = PriceCache(DATA / "prices.sqlite", ttl=int(float(os.environ.get("COST_TTL_H", "24")) * 3600))
 shares = ShareStore(DATA / "shares.sqlite")
+history = PriceHistory(DATA / "history.sqlite", os.environ.get("COST_SITE", "https://costofexile.com"), UA)
 
 
 class Item(BaseModel):
@@ -225,6 +228,17 @@ def view_share(sid: str, req: Request):
     return {"views": views}
 
 
+@app.get("/v1/history")
+def price_history(league: str, keys: str = "", days: int = 120, req: Request = None):
+    """Daily prices for up to 60 item keys ("u:<name>|<base>" or "c:<id>"), plus each day's exchange rates."""
+    limit(req, 30, 60)
+    ks = [k for k in keys.split(",") if k][:60]
+    if len(league) > 60 or any(len(k) > 160 for k in ks):
+        raise HTTPException(400, "Bad request.")
+    return Response(json.dumps(history.series(league, ks, max(1, min(days, 400))), separators=(",", ":")),
+                    media_type="application/json", headers={"Cache-Control": "public, max-age=1800"})
+
+
 # --- link previews (s.costofexile.com/<id>; Traefik adds the /c prefix) -------------------------
 PREVIEW_BASE = os.environ.get("COST_SHARE_BASE", "https://s.costofexile.com")
 CARDS = DATA / "cards"
@@ -260,11 +274,12 @@ def preview_link(name: str, req: Request):
 # --- background upkeep -------------------------------------------------------------------------
 async def upkeep():
     while True:
-        try:
-            await asyncio.to_thread(stats.load)   # refreshes from GGG only when the file is a day old
-            await asyncio.to_thread(prices.prune)
-            await asyncio.to_thread(shares.prune)
-        except Exception as e:  # keep serving with what we have; retry next round
-            print("upkeep:", repr(e), flush=True)
+        for job in (stats.load,      # refreshes from GGG only when the file is a day old
+                    prices.prune, shares.prune,
+                    history.daily):  # downloads only when today's prices aren't stored yet
+            try:
+                await asyncio.to_thread(job)
+            except Exception as e:  # keep serving with what we have; retry next round (one failure doesn't skip the rest)
+                print("upkeep:", getattr(job, "__qualname__", job), repr(e), flush=True)
         await asyncio.sleep(3600)
 
