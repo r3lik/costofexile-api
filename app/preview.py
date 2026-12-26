@@ -54,7 +54,8 @@ def summary(p: dict) -> dict:
     total = p.get("total")
     value = None
     if isinstance(total, (int, float)) and total >= 0:
-        value = f"{total:,.1f} div" if total < 100 else f"{total:,.0f} div"
+        # no comma grouping (commas read as decimals in much of Europe); thin space for thousands
+        value = f"{total:.1f} div" if total < 100 else f"{total:,.0f} div".replace(",", "\u202f")
     when = ""
     if isinstance(p.get("at"), (int, float)):
         when = datetime.fromtimestamp(p["at"] / 1000, timezone.utc).strftime("%-d %b %Y")
