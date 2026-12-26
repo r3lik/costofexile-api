@@ -6,7 +6,7 @@ else about anyone: just public market data.
 
 Learning: the listings from ONE search are similar items (same kind, similar mods), so within a search, comparing
 listings that have a mod with those that don't shows roughly what that mod adds to the price. Combining that over
-many searches gives, per item category and mod, a "lift": the typical price ratio with/without it.
+many searches (recent ones weigh more: half as much after 2 weeks) gives, per item category and mod, a "lift": the typical price ratio with/without it.
   lift ~1    -> the mod doesn't move the price (filler: don't narrow searches with it)
   lift >= 3  -> the mod decides the price (key: always require it)
 The search builder uses these once a mod has been seen in enough searches; until then it uses the hand-made lists.
@@ -25,6 +25,7 @@ from collections import defaultdict
 from pathlib import Path
 
 NUM = re.compile(r"[+-]?\d+(?:\.\d+)?")
+HALF_LIFE = 14          # days: a search counts half as much after 2 weeks, a quarter after 4 (patches, league start)
 KEEP_DAYS = 60          # long enough to see trends; lifts are price RATIOS within a search, so older searches still count
 MIN_SEARCHES = 8        # a mod's lift is used only after it showed up (with and without) in this many searches
 FILLER_LIFT = 1.15      # at most +15%: doesn't move the price
@@ -34,6 +35,19 @@ KEY_LIFT = 3.0          # 3x or more: decides the price
 def tmpl(line: str) -> str:
     """'+90 to maximum Life' -> '# to maximum Life' (the same shape stats.template gives)."""
     return NUM.sub("#", str(line)).replace("+#", "#").strip()
+
+
+def wmedian(pairs: list[tuple[float, float]]) -> float:
+    """Weighted median of (value, weight): the value where half the total weight lies on each side."""
+    s = sorted(pairs)
+    half, acc = sum(w for _, w in s) / 2, 0.0
+    for i, (v, w) in enumerate(s):
+        acc += w
+        if acc > half:
+            return v
+        if acc == half and i + 1 < len(s):
+            return (v + s[i + 1][0]) / 2
+    return s[-1][0]
 
 
 class Market:
@@ -80,20 +94,24 @@ class Market:
     def learn(self) -> dict:
         """Recompute every (league, category, mod) lift from the stored searches."""
         with self.lock:
-            rows = self.db.execute("SELECT league, cat, grp, mods, div FROM obs").fetchall()
+            rows = self.db.execute("SELECT league, cat, grp, mods, div, day FROM obs").fetchall()
+        today = time.time() // 86400
         groups: dict[tuple, list] = defaultdict(list)
-        for league, cat, grp, mods, div in rows:
+        age: dict[tuple, float] = {}
+        for league, cat, grp, mods, div, day in rows:
             groups[(league, cat, grp)].append((set(json.loads(mods)), div))
-        deltas: dict[tuple, list[float]] = defaultdict(list)
-        for (league, cat, _), items in groups.items():
+            age[(league, cat, grp)] = min(age.get((league, cat, grp), 1e9), today - day)
+        deltas: dict[tuple, list[tuple[float, float]]] = defaultdict(list)   # (difference, weight)
+        for (league, cat, grp), items in groups.items():
+            w = 0.5 ** (age[(league, cat, grp)] / HALF_LIFE)
             if len(items) < 4:
                 continue
             for mod in set().union(*(m for m, _ in items)):
                 have = [math.log(d) for m, d in items if mod in m]
                 lack = [math.log(d) for m, d in items if mod not in m]
                 if len(have) >= 2 and len(lack) >= 2:
-                    deltas[(league, cat, mod)].append(statistics.median(have) - statistics.median(lack))
-        out = [(lg, cat, mod, round(math.exp(statistics.median(ds)), 3), len(ds)) for (lg, cat, mod), ds in deltas.items()]
+                    deltas[(league, cat, mod)].append((statistics.median(have) - statistics.median(lack), w))
+        out = [(lg, cat, mod, round(math.exp(wmedian(ds)), 3), len(ds)) for (lg, cat, mod), ds in deltas.items()]
         with self.lock:
             self.db.execute("DELETE FROM learned")
             self.db.executemany("INSERT INTO learned VALUES (?,?,?,?,?)", out)

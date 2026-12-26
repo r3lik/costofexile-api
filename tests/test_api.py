@@ -382,3 +382,11 @@ def test_helmet_duplicate_stat_merged_and_anchored_wider_search():
     assert req == ["pseudo.pseudo_total_elemental_resistance", "pseudo.pseudo_total_life"], st
     assert st[-1]["type"] == "count" and st[-1]["value"]["min"] == 1
     assert [g["type"] for g in q["widest"]["query"]["stats"]] == ["and", "and"]
+
+
+def test_market_recent_searches_weigh_more():
+    from app.market import wmedian
+    # 3 old searches say the mod doubles the price, 2 fresh ones say it adds nothing: the fresh ones win
+    old, new = 0.5 ** (40 / 14), 1.0
+    assert wmedian([(0.69, old)] * 3 + [(0.0, new)] * 2) == 0.0
+    assert wmedian([(1, 1), (2, 1), (3, 1)]) == 2
