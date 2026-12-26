@@ -131,7 +131,7 @@ def score(item: dict, goal: str, listings: list[dict]) -> list[dict]:
         mods = l.get("mods") if isinstance(l.get("mods"), dict) else {}
         lines = [x for k in ("i", "e", "f", "d", "r", "n", "c") for x in (mods.get(k) or [])]
         s = item_stats(str(l.get("base") or ""), lines, 0, l.get("ext") if isinstance(l.get("ext"), dict) else None)
-        diff = {k: round(s[k] - now[k], 1) for k in ("all", "life", "res", "fire", "cold", "lightning", "chaos", "es", "ar", "ev", "dps", "ms")
+        diff = {k: round(s[k] - now[k], 1) for k in ("all", "life", "res", "esm", "fire", "cold", "lightning", "chaos", "es", "ar", "ev", "dps", "ms")
                 if round(s[k] - now[k], 1)}
         g = s[goal] - now[goal]
         div = l.get("div") if isinstance(l.get("div"), (int, float)) else None
