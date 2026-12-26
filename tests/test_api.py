@@ -268,3 +268,30 @@ def test_graveyard_add_list_remove(client):
     alive = {**p, "died": False}
     assert client.post("/v1/graveyard", json={"payload": _pack(alive)}).status_code == 400
     assert client.get("/v1/graveyard", params={"league": "Test League"}).status_code == 400
+
+
+def test_filler_mods_skipped_and_widest_search():
+    """The +2 melee glove that priced at one 45 div listing: filler mods leave the search, and a widest search
+    keeps the skill level plus any one of the two strongest mods."""
+    from app.stats import StatIndex, build_query
+    ix = StatIndex(Path("/nonexistent"), "t")
+    ix._build({"result": [{"id": "explicit", "entries": [
+        {"id": "explicit.evaes", "text": "#% increased Evasion and Energy Shield", "type": "explicit"},
+        {"id": "explicit.phys", "text": "Adds # to # Physical Damage to Attacks", "type": "explicit"},
+        {"id": "explicit.life", "text": "# to maximum Life", "type": "explicit"},
+        {"id": "explicit.melee", "text": "# to Level of all Melee Skills", "type": "explicit"},
+        {"id": "explicit.defl", "text": "Gain Deflection Rating equal to #% of Evasion Rating", "type": "explicit"},
+        {"id": "explicit.lok", "text": "Gain # Life per enemy killed", "type": "explicit"}]}]})
+    q = build_query({"base": "Utility Wraps", "mods": ["85% increased Evasion and Energy Shield",
+        "Adds 13 to 23 Physical Damage to Attacks", "+69 to maximum Life", "+2 to Level of all Melee Skills",
+        "Gain Deflection Rating equal to 20% of Evasion Rating", "Gain 26 Life per enemy killed"]}, ix)
+    ids = lambda qq: {x["id"] for g in qq["query"]["stats"] for x in g["filters"]}
+    assert "explicit.lok" not in ids(q["strict"]) and "explicit.defl" not in ids(q["strict"])
+    assert [f["text"] for f in q["filters"] if f.get("skip")] == ["Gain Deflection Rating equal to 20% of Evasion Rating",
+                                                                  "Gain 26 Life per enemy killed"]
+    w = q["widest"]["query"]["stats"]
+    assert w[0]["filters"][0]["id"] == "explicit.melee"                      # still required
+    assert w[1]["value"]["min"] == 1 and {f["id"] for f in w[1]["filters"]} == {"pseudo.pseudo_total_life", "explicit.evaes"}
+    # an item made only of filler keeps it
+    q2 = build_query({"base": "Utility Wraps", "mods": ["Gain 26 Life per enemy killed", "+69 to maximum Life"]}, ix)
+    assert "explicit.lok" in ids(q2["strict"]) and q2["widest"] is None

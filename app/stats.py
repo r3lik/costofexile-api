@@ -26,6 +26,15 @@ KIND = {"Fractured: ": "fractured", "Desecrated: ": "desecrated"}
 CATEGORIES: dict[str, str] = json.loads((Path(__file__).parent / "assets" / "categories.json").read_text())
 # weapon base -> [physical damage min, max, attack time ms] (from RePoE base_items): lets us work out physical DPS
 WEAPONS: dict[str, list[int]] = json.loads((Path(__file__).parent / "assets" / "weapons.json").read_text())
+# Low-value mods: they don't move a rare's price, so they're left out of the search (shown as "not searched").
+# Requiring them only narrows the search to the few items that happen to share them (a +2 melee glove with
+# "life per enemy killed" in its pool found one 45 div listing). Kept when an item has almost nothing else.
+FILLER = {
+    "Gain # Life per enemy killed", "Gain # Mana per enemy killed", "#% increased Light Radius",
+    "#% reduced Attribute Requirements", "# to Stun Threshold", "#% increased Stun Threshold",
+    "Gain # Life per Enemy Hit with Attacks", "#% increased Stun Duration", "# to Accuracy Rating",
+    "Gain Deflection Rating equal to #% of Evasion Rating",
+}
 PDPS_MODS = {"#% increased Physical Damage", "Adds # to # Physical Damage", "#% increased Attack Speed"}
 
 
@@ -223,7 +232,11 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     # most valuable first; the trade site query keeps up to max_mods filters
     first = [pm(k, totals[k]) for k in ("ele", X, "life") if k in totals]
     later = [pm(k, totals[k]) for k in ("mana", "str", "dex", "int", "all") if k in totals]
-    picked = (first + rest + later)[:max_mods]
+    filler = [m for m in rest if template(m["line"])[0] in FILLER]
+    rest = [m for m in rest if m not in filler]
+    core = first + rest + later
+    skipped = filler if len(core) >= 3 else []   # an item with almost nothing else keeps its filler mods
+    picked = (core + ([] if skipped else filler))[:max_mods]
     val = lambda m: {"value": {"min": min_value(m, roll)}} if m["value"] else {}
     # "disabled": False matches what the trade site itself writes into shared search links
     # Skill-level mods ("+4 to Level of all Projectile Skills") make or break an item's price: always required.
@@ -262,11 +275,25 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     # Wider search when the main one finds fewer than 3: about half of the other mods, weapons down to 75% of the DPS.
     # 2 listings is not a market.
     loose = search(n - max(1, -(-n // 2)), 0.75)
+    # Widest search, when the wider one still finds fewer than 3: what makes the item valuable and little else.
+    # With a skill-level mod: that mod plus any ONE of the two strongest other mods; otherwise 2 of the 3
+    # strongest. A lone ask (one 45 div listing) is a seller's hope, not a price.
+    widest = None
+    top = [f for m in opt[:(2 if need else 3)] for f in one(m)]
+    if need or n >= 4:
+        stats = list(req)
+        if top:
+            stats.append({"type": "count", "value": {"min": 1 if need else 2}, "filters": top})
+        filt = {**base["filters"]}
+        if pdps:
+            filt["equipment_filters"] = {"filters": {"pdps": {"min": math.floor(pdps * 0.7)}}}
+        widest = {"query": {**base, "filters": filt, "stats": stats}, "sort": {"price": "asc"}}
     # what the item page lists under "Trade search"
     shown = [{"text": m["line"], "min": min_value(m, roll) if m["value"] else None, "pseudo": m.get("kind") == "pseudo",
               "level": bool(LEVEL_RE.search(m["line"]))} for m in picked]
+    shown += [{"text": m["line"], "min": None, "pseudo": False, "level": False, "skip": True} for m in skipped]
     if pdps:
         shown.insert(0, {"text": f"{pdps:g} physical DPS", "min": math.floor(pdps * 0.85), "pseudo": False, "level": False, "pdps": True})
     keyed = picked + ([{"ids": ["pdps"], "value": pdps, "line": "pdps"}] if pdps else [])   # the price-sharing key includes DPS
-    return {"strict": strict, "loose": loose, "matched": keyed, "unmatched": unmatched,
+    return {"strict": strict, "loose": loose, "widest": widest, "matched": keyed, "unmatched": unmatched,
             "category": cat, "filters": shown}

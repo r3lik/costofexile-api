@@ -162,7 +162,7 @@ def query(body: QueryIn, req: Request):
     key = fingerprint(q["category"] or body.item.base, q["matched"])
     return {"key": key, "matched": [m["line"] for m in q["matched"]], "unmatched": q["unmatched"],
             "category": q["category"], "filters": q["filters"],
-            "strict": q["strict"], "loose": q["loose"],
+            "strict": q["strict"], "loose": q["loose"], "widest": q["widest"],
             "url": {"strict": trade_url(body.league, q["strict"]), "loose": trade_url(body.league, q["loose"])},
             "cached": prices.get(key, body.league)}
 
@@ -179,7 +179,7 @@ def query_batch(body: BatchIn, req: Request):
         key = fingerprint(q["category"] or it.base, q["matched"])
         out.append({"key": key, "matched": len(q["matched"]), "unmatched": q["unmatched"],
                     "category": q["category"], "filters": q["filters"],
-                    "strict": q["strict"], "loose": q["loose"], "url": trade_url(body.league, q["strict"]),
+                    "strict": q["strict"], "loose": q["loose"], "widest": q["widest"], "url": trade_url(body.league, q["strict"]),
                     "cached": prices.get(key, body.league)})
     return {"items": out}
 
