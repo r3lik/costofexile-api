@@ -26,7 +26,10 @@ spec:
           ports: [{name: http, containerPort: 8080}]
           env:
             - {name: COST_DATA, value: /data}
-            - {name: COST_ORIGINS, value: "https://costofexile.com,https://www.costofexile.com,https://dev.costofexile.com"}
+            - {name: COST_ORIGINS, value: "https://costofexile.com,https://www.costofexile.com,https://beta.costofexile.com,https://dev.costofexile.com"}
+            # count which mod types worn gear has (app/market.py "worn"). "1" only once the privacy page that
+            # describes it (costofexile.com/privacy#worn-gear) is live.
+            - {name: COST_LEARN_WORN, value: "0"}
             - {name: COST_UA, value: "CostofExile/0.1 (+https://costofexile.com)"}
             # GGG answers 403 to this datacenter's IPs; the site's hourly GitHub job publishes a copy
             - {name: COST_STATS_MIRRORS, value: "https://costofexile.com/data/stats.json"}

@@ -695,3 +695,18 @@ def test_wanted_mods_are_searched_first_and_never_dropped_as_filler(client, monk
     assert not lr.get("skip")                                                               # players wear it: searched
     main.market.dem = {Lg: {"armour.boots": {"#% increased Light Radius": (0.02, 0.3, 0.1)}}}
     assert any("Light Radius" in f["text"] and f.get("skip") for f in client.post("/v1/query", json={"league": Lg, "item": it}).json()["filters"])
+
+
+def test_trial_search_changes_only_reach_the_testing_sites(client, monkeypatch):
+    """costofexile.com keeps the proven search; beta. and dev. get the changes being tried, under their own price key."""
+    import app.main as main, app.stats as S
+    ask = lambda origin: client.post("/v1/query", json={"league": "Standard", "item": HOOD}, headers={"Origin": origin} if origin else {}).json()
+    live = ask("https://costofexile.com")
+    assert ask("https://beta.costofexile.com")["key"] == live["key"]            # nothing on trial: same search, same key
+    assert client.get("/v1/experiments", headers={"Origin": "https://beta.costofexile.com"}).json() == {"on": False, "trials": {}}
+    monkeypatch.setitem(S.EXPERIMENTS, "wider-life", "example trial")
+    assert ask("https://costofexile.com")["key"] == live["key"] and ask(None)["key"] == live["key"]
+    for origin in ("https://beta.costofexile.com", "https://dev.costofexile.com", "http://127.0.0.1:8431"):
+        assert ask(origin)["key"] != live["key"], origin
+    assert ask("https://beta.costofexile.com.evil.example")["key"] == live["key"]
+    assert client.get("/v1/experiments", headers={"Origin": "https://beta.costofexile.com"}).json()["on"] is True

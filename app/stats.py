@@ -236,7 +236,16 @@ def key_max(m: dict) -> float | int | None:
     return math.floor(top) if all(float(x).is_integer() for x in m.get("nums", [v])) else round(top, 2)
 
 
-def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int = 6, market=None, league: str | None = None) -> dict:
+# Search changes being tried out. A name listed here is switched on only for requests from the testing sites
+# (beta. and dev.costofexile.com, see main.py); costofexile.com keeps the proven search until the change is
+# promoted by deleting its `if "name" in trying` and its entry here. Prices found with a trial search are kept
+# under their own key, so they never reach players on the live site.
+#   name -> what it changes (shown on /v1/experiments)
+EXPERIMENTS: dict[str, str] = {}
+
+
+def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int = 6, market=None, league: str | None = None,
+                trying: frozenset = frozenset()) -> dict:
     """Search for items like this one: same item category, its best mods at >= 80% of its rolls.
 
     Resistances, life, mana and attributes are searched as the trade site's pseudo totals (all sources summed),
@@ -448,5 +457,7 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     if req_max:   # ... and the level cap (5-level steps), so twink prices aren't shared with endgame ones
         keyed.append({"ids": ["req"], "value": req_max // 5 * 5, "line": "req"})
         shown.insert(0, {"text": f"Level requirement {req_max} or lower", "min": None, "pseudo": False, "level": False, "req": True})
+    if trying:    # a trial search's prices stay apart from the live ones
+        keyed.append({"ids": ["try-" + "-".join(sorted(trying))], "value": None, "line": "trial"})
     return {"strict": strict, "loose": loose, "widest": widest, "ceil": ceil, "matched": keyed, "unmatched": unmatched,
             "category": cat, "filters": shown}

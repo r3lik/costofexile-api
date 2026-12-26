@@ -1,0 +1,99 @@
+# nginx config: serve the checked-out branch; fetch /data/ (hourly prices, not in git) from the live site.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nginx
+data:
+  default.conf: |
+    server {
+      listen 8080;
+      root /git/root/current;     # git-sync points this link at the newest checkout
+      access_log off;             # no visitor IPs in logs
+      index index.html;
+      add_header X-Robots-Tag "noindex, nofollow" always;
+      add_header Cache-Control "no-cache" always;   # friends always see the latest push
+      location ~ /\.git { deny all; }
+      # Clean addresses, as GitHub Pages serves them on the live site: /confidence -> confidence.html.
+      # Without this every link like "market" or "confidence" was a 404 here while working on live.
+      location / { try_files $uri $uri.html $uri/ =404; }
+      error_page 404 /404.html;   # the site's own "Page not found", as on live
+      location /data/ {
+        proxy_pass https://costofexile.com/data/;
+        proxy_set_header Host costofexile.com;
+        proxy_ssl_server_name on;
+      }
+      location = /healthz { access_log off; return 200 "ok"; }
+    }
+---
+# Two containers in one pod sharing a folder:
+#   git-sync  pulls the beta branch every 60 s into /git (a new checkout + an atomic "current" link)
+#   nginx     serves /git/current read-only
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: site
+  labels: {app: site}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: site}
+  template:
+    metadata:
+      labels: {app: site}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65533
+        runAsGroup: 65533
+        fsGroup: 65533
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: git-sync
+          image: registry.k8s.io/git-sync/git-sync:v4.8.1
+          args:
+            - --repo=https://github.com/r3lik/costofexile
+            - --ref=beta
+            - --root=/git/root           # a subfolder git-sync creates itself (git refuses a root-owned folder)
+            - --link=current
+            - --period=60s
+            - --depth=1
+          volumeMounts: [{name: git, mountPath: /git}, {name: tmp, mountPath: /tmp}]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 5m, memory: 24Mi}
+            limits: {memory: 128Mi}
+        - name: nginx
+          image: nginxinc/nginx-unprivileged:1.31.7-alpine-slim
+          ports: [{name: http, containerPort: 8080}]
+          volumeMounts:
+            - {name: git, mountPath: /git, readOnly: true}
+            - {name: conf, mountPath: /etc/nginx/conf.d, readOnly: true}
+            - {name: cache, mountPath: /tmp}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 5m, memory: 16Mi}
+            limits: {memory: 64Mi}
+      volumes:
+        - {name: git, emptyDir: {sizeLimit: 256Mi}}
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+        - {name: cache, emptyDir: {sizeLimit: 64Mi}}
+        - name: conf
+          configMap: {name: nginx}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: site
+spec:
+  selector: {app: site}
+  ports: [{name: http, port: 80, targetPort: http}]

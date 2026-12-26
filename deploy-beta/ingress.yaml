@@ -1,0 +1,33 @@
+# beta.costofexile.com: HTTPS (Let's Encrypt), open to everyone. Unlike dev there is no password: this is the
+# public testing copy of the site. nginx tells search engines not to index it (X-Robots-Tag in site.yaml).
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: to-https
+spec:
+  redirectScheme: {scheme: https, permanent: true}
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: beta-http
+spec:
+  entryPoints: [web]
+  routes:
+    - match: Host(`beta.costofexile.com`)
+      kind: Rule
+      middlewares: [{name: to-https}]
+      services: [{name: site, port: 80}]
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: beta
+spec:
+  entryPoints: [websecure]
+  routes:
+    - match: Host(`beta.costofexile.com`)
+      kind: Rule
+      services: [{name: site, port: 80}]
+  tls:
+    certResolver: le

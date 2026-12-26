@@ -1,0 +1,6 @@
+# beta.costofexile.com: the public testing copy of the website (its `beta` branch); no password (see README.md).
+# kubectl apply -k deploy-beta/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: costofexile-beta
+resources: [namespace.yaml, site.yaml, ingress.yaml, networkpolicy.yaml]

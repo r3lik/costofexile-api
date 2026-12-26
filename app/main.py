@@ -25,6 +25,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import time
 from collections import defaultdict, deque
 from pathlib import Path
@@ -163,6 +164,23 @@ def readyz():
     return {"ok": True, "stats_age_s": int(time.time() - stats.loaded_at)}
 
 
+BETA_ORIGIN = re.compile(r"^https://(beta|dev)\.costofexile\.com$|^http://(127\.0\.0\.1|localhost)(:\d+)?$")
+
+
+def trying(req: Request) -> frozenset:
+    """Which trial search changes apply to this request: all of stats.EXPERIMENTS when it comes from a testing
+    site (the browser says which site a request came from in its Origin header), none from costofexile.com."""
+    from . import stats as S
+    return frozenset(S.EXPERIMENTS) if BETA_ORIGIN.match(req.headers.get("origin") or "") else frozenset()
+
+
+@app.get("/v1/experiments")
+def experiments(req: Request):
+    """What the testing sites search differently from the live site, if anything."""
+    from . import stats as S
+    return {"on": bool(trying(req)), "trials": S.EXPERIMENTS}
+
+
 # Learn from what players wear: off until the privacy page that describes it is live (COST_LEARN_WORN=1).
 LEARN_WORN = os.environ.get("COST_LEARN_WORN") == "1"
 
@@ -178,7 +196,7 @@ def query(body: QueryIn, req: Request):
     limit(req, 60, 60)
     if not stats.by_kind:
         raise HTTPException(503, "Stat list not loaded yet.")
-    q = build_query(body.item.model_dump(), stats, market=market, league=body.league)
+    q = build_query(body.item.model_dump(), stats, market=market, league=body.league, trying=trying(req))
     key = fingerprint(q["category"] or body.item.base, q["matched"])
     worn(body.league, q["category"], body.item)
     return {"key": key, "matched": [m["line"] for m in q["matched"]], "unmatched": q["unmatched"],
@@ -196,7 +214,7 @@ def query_batch(body: BatchIn, req: Request):
         raise HTTPException(503, "Stat list not loaded yet.")
     out = []
     for it in body.items:
-        q = build_query(it.model_dump(), stats, market=market, league=body.league)
+        q = build_query(it.model_dump(), stats, market=market, league=body.league, trying=trying(req))
         key = fingerprint(q["category"] or it.base, q["matched"])
         worn(body.league, q["category"], it)
         out.append({"key": key, "matched": len(q["matched"]), "unmatched": q["unmatched"],
