@@ -16,9 +16,16 @@ Gone listings: a pricing search returns an item's ten cheapest comparables. When
 listing that was among them is missing, although it was cheap enough to still be in the ten, it was bought,
 taken down or re-priced. Asking prices say what sellers hope for; a listing that left at its price is the closest
 thing to a sale the trade site lets anyone see. Kept per search key: how many left recently and at what price.
+
+Worn gear: what players actually have equipped says what they want, which asking prices alone don't. For each
+item sent for pricing we keep its category and which mods it has (the mod texts with the numbers taken out;
+nothing about the player or the character). Compared with a plain sample of what is for sale, that gives each
+mod a DEMAND: how much more often it is on gear people wear than on gear people are trying to get rid of.
+Movement speed on boots is on nearly every worn pair and a minority of listed ones; light radius is the reverse.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -37,6 +44,11 @@ FILLER_LIFT = 1.15      # at most +15%: doesn't move the price
 KEY_LIFT = 3.0          # 3x or more: decides the price
 GONE_DAYS = 14          # "left the market recently" looks this far back
 SEEN_DAYS = 7           # a listing not seen for longer is forgotten rather than counted as gone
+MIN_WORN = 25           # demand is used once this many different worn items of a category were seen...
+MIN_LISTED = 40         # ...and this many plain-sample listings (scripts/backtest.py feeds those, grp "sample-...")
+WANTED = 1.5            # on worn gear 1.5x as often as on listed gear, and on at least a fifth of it: wanted
+WANTED_SHARE = 0.2
+UNWANTED = 0.5          # half as often or less: players drop it
 
 
 TAG2, TAG1 = re.compile(r"\[[^\]|]*\|([^\]]*)\]"), re.compile(r"\[([^\]|]*)\]")
@@ -78,6 +90,10 @@ class Market:
                 first REAL NOT NULL, last REAL NOT NULL, PRIMARY KEY (league, key, iid));
             CREATE TABLE IF NOT EXISTS gone (league TEXT NOT NULL, key TEXT NOT NULL, iid TEXT NOT NULL, div REAL NOT NULL,
                 at REAL NOT NULL, stayed REAL NOT NULL, PRIMARY KEY (league, key, iid));
+            CREATE TABLE IF NOT EXISTS worn (league TEXT NOT NULL, cat TEXT NOT NULL, wid TEXT NOT NULL, mods TEXT NOT NULL,
+                day INTEGER NOT NULL, PRIMARY KEY (league, wid));
+            CREATE TABLE IF NOT EXISTS demand (league TEXT NOT NULL, cat TEXT NOT NULL, mod TEXT NOT NULL, worn REAL NOT NULL,
+                listed REAL NOT NULL, ratio REAL NOT NULL, n_worn INTEGER NOT NULL, n_listed INTEGER NOT NULL, PRIMARY KEY (league, cat, mod));
             """)
             self.db.commit()
         self.cache: dict[str, dict[str, dict[str, tuple[float, int]]]] = {}   # league -> cat -> mod -> (lift, n)
@@ -123,6 +139,18 @@ class Market:
             self.db.commit()
         return len(left)
 
+    def wear(self, league: str, cat: str | None, base: str, lines: list[str]) -> None:
+        """One equipped item sent for pricing. wid is a hash of the item itself, so opening the same character
+        again doesn't count its gear twice; it says nothing about whose item it is."""
+        mods = sorted({tmpl(re.sub(r"^(?:Fractured|Desecrated):\s*", "", str(x))[:160]) for x in lines[:20]})
+        if not cat or len(mods) < 2:
+            return
+        wid = hashlib.sha256(json.dumps([base, sorted(str(x) for x in lines[:20])]).encode()).hexdigest()[:20]
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO worn VALUES (?,?,?,?,?)",
+                            (league, cat, wid, json.dumps(mods, separators=(",", ":")), int(time.time() // 86400)))
+            self.db.commit()
+
     def left(self, league: str, key: str) -> dict | None:
         """Listings that left this search's cheapest ten in the last two weeks: how many, and their median price."""
         with self.lock:
@@ -137,6 +165,7 @@ class Market:
             self.db.execute("DELETE FROM obs WHERE day < ?", (int(time.time() // 86400) - KEEP_DAYS,))
             self.db.execute("DELETE FROM seen WHERE last < ?", (time.time() - SEEN_DAYS * 86400,))
             self.db.execute("DELETE FROM gone WHERE at < ?", (time.time() - KEEP_DAYS * 86400,))
+            self.db.execute("DELETE FROM worn WHERE day < ?", (int(time.time() // 86400) - KEEP_DAYS,))
             self.db.commit()
 
     # --- learning ---
@@ -165,8 +194,38 @@ class Market:
             self.db.execute("DELETE FROM learned")
             self.db.executemany("INSERT INTO learned VALUES (?,?,?,?,?)", out)
             self.db.commit()
+        dem = self._learn_demand()
         self._load_learned()
-        return {"searches": len(groups), "mods": len(out)}
+        return {"searches": len(groups), "mods": len(out), "demand": dem}
+
+    def _learn_demand(self) -> int:
+        """Per (league, category, mod): the share of worn items that have it against the share of listed items.
+        Listed = plain samples of what is for sale only (grp "sample-..."): the listings a pricing search returns
+        were picked BECAUSE they share the worn item's mods, so they'd make every popular mod look ordinary."""
+        with self.lock:
+            worn = self.db.execute("SELECT league, cat, mods FROM worn").fetchall()
+            listed = self.db.execute("SELECT league, cat, mods FROM obs WHERE grp LIKE 'sample-%' GROUP BY league, iid").fetchall()
+        def shares(rows):
+            n, c = defaultdict(int), defaultdict(lambda: defaultdict(int))
+            for league, cat, mods in rows:
+                n[(league, cat)] += 1
+                for mod in json.loads(mods):
+                    c[(league, cat)][mod] += 1
+            return n, c
+        nw, cw = shares(worn)
+        nl, cl = shares(listed)
+        out = []
+        for k in nw:
+            if nw[k] < MIN_WORN or nl.get(k, 0) < MIN_LISTED:
+                continue
+            for mod in set(cw[k]) | set(cl[k]):
+                w, l = (cw[k][mod] + 0.5) / (nw[k] + 1), (cl[k][mod] + 0.5) / (nl[k] + 1)   # +0.5: one sighting isn't a trend
+                out.append((k[0], k[1], mod, round(cw[k][mod] / nw[k], 4), round(cl[k][mod] / nl[k], 4), round(w / l, 3), nw[k], nl[k]))
+        with self.lock:
+            self.db.execute("DELETE FROM demand")
+            self.db.executemany("INSERT INTO demand VALUES (?,?,?,?,?,?,?,?)", out)
+            self.db.commit()
+        return len(out)
 
     def _load_learned(self) -> None:
         cache: dict = {}
@@ -174,6 +233,19 @@ class Market:
             for lg, cat, mod, lift, n in self.db.execute("SELECT league, cat, mod, lift, n FROM learned"):
                 cache.setdefault(lg, {}).setdefault(cat, {})[mod] = (lift, n)
         self.cache = cache
+        dem: dict = {}
+        with self.lock:
+            for lg, cat, mod, worn, listed, ratio in self.db.execute("SELECT league, cat, mod, worn, listed, ratio FROM demand"):
+                dem.setdefault(lg, {}).setdefault(cat, {})[mod] = (worn, listed, ratio)
+        self.dem = dem
+
+    def demand(self, league: str | None, cat: str | None, mod_text: str) -> str | None:
+        """'wanted' (players keep it: far more common on worn gear than on gear for sale), 'unwanted', or None."""
+        hit = getattr(self, "dem", {}).get(league or "", {}).get(cat or "", {}).get(mod_text)
+        if not hit:
+            return None
+        worn, _, ratio = hit
+        return "wanted" if ratio >= WANTED and worn >= WANTED_SHARE else "unwanted" if ratio <= UNWANTED else None
 
     def verdict(self, league: str | None, cat: str | None, mod_text: str) -> str | None:
         """'filler', 'key', 'normal', or None when we haven't seen enough of this mod in this kind of item."""
@@ -192,6 +264,12 @@ class Market:
             n, s = self.db.execute("SELECT count(*), count(DISTINCT grp) FROM obs WHERE league = ?", (league,)).fetchone()
             top = self.db.execute("""SELECT cat, mod, lift, n FROM learned WHERE league = ? AND n >= ?
                                      ORDER BY n DESC LIMIT 300""", (league, MIN_SEARCHES)).fetchall()
-        return {"listings": n, "searches": s,
+            dem = self.db.execute("""SELECT cat, mod, worn, listed, ratio, n_worn, n_listed FROM demand WHERE league = ?
+                                     ORDER BY cat, ratio DESC""", (league,)).fetchall()
+            nworn = self.db.execute("SELECT count(*) FROM worn WHERE league = ?", (league,)).fetchone()[0]
+        return {"listings": n, "searches": s, "worn_items": nworn,
+                "demand": [{"cat": c, "mod": mo, "worn": w, "listed": l, "ratio": r, "n_worn": a, "n_listed": b,
+                            "verdict": "wanted" if r >= WANTED and w >= WANTED_SHARE else "unwanted" if r <= UNWANTED else "normal"}
+                           for c, mo, w, l, r, a, b in dem],
                 "mods": [{"cat": c, "mod": m, "lift": l, "searches": k,
                           "verdict": "filler" if l <= FILLER_LIFT else "key" if l >= KEY_LIFT else "normal"} for c, m, l, k in top]}

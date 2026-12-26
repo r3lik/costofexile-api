@@ -317,9 +317,14 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     learned = (lambda m: market.verdict(league, cat_, template(m["line"])[0])) if market else (lambda m: None)
     lift = (lambda m: market.lift(league, cat_, template(m["line"])[0]) or 0) if market else (lambda m: 0)
     hand_key = lambda m: is_key(m)
-    filler = [m for m in rest if not hand_key(m) and (template(m["line"])[0] in FILLER or learned(m) == "filler")]
+    # What players wear (app/market.py demand): a mod far more common on worn gear than on gear for sale is one
+    # they look for, so it is searched even if the hand-made list calls it filler, and it goes ahead of the
+    # others; one they mostly get rid of goes last, where the 6-filter cap and the wider searches drop it first.
+    wants = (lambda m: market.demand(league, cat_, template(m["line"])[0])) if market else (lambda m: None)
+    filler = [m for m in rest if not hand_key(m) and wants(m) != "wanted" and (template(m["line"])[0] in FILLER or learned(m) == "filler")]
     rest = [m for m in rest if m not in filler]
-    rest.sort(key=lambda m: -lift(m))   # strongest mods first (stable: unknown ones keep their order)
+    # strongest mods first (stable: unknown ones keep their order)
+    rest.sort(key=lambda m: (-lift(m), {"wanted": 0, None: 1, "unwanted": 2}[wants(m)]))
     keys = [m for m in rest if hand_key(m) or learned(m) == "key"]
     rest = keys + [m for m in rest if m not in keys]   # key mods first, so the 6-filter cap never drops them
     core = first + rest + later

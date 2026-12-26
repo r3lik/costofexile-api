@@ -649,3 +649,49 @@ def test_listings_that_leave_are_counted(client):
     assert post([L(9, 1)], mode="loose")["gone"] == 0
     # without a key (upgrade searches aren't cheapest-first) nothing is tracked
     assert client.post("/v1/market", json={"league": "Standard", "base": "Woven Cap", "grp": "U", "listings": [L(7, 1)]}).json()["gone"] == 0
+
+
+def test_demand_is_learned_from_worn_gear_against_a_plain_sample_of_listings(client, monkeypatch):
+    """A mod far more common on gear players wear than on gear for sale is wanted; the reverse is unwanted.
+    Recording worn gear is off unless COST_LEARN_WORN=1 (it waits for the privacy page that describes it)."""
+    import app.main as main
+    Lg = "Standard"
+    boots = lambda i, extra: {"base": "Drakeskin Boots", "rarity": "rare", "mods": [f"+{60 + i} to maximum Life", f"+{20 + i % 9}% to Fire Resistance"] + extra}
+    q = lambda it: client.post("/v1/query", json={"league": Lg, "item": it}).json()
+    q(boots(0, ["30% increased Movement Speed"]))
+    assert main.market.db.execute("select count(*) from worn").fetchone()[0] == 0          # off by default
+    monkeypatch.setattr(main, "LEARN_WORN", True)
+    for i in range(30):          # 30 worn boots: 27 have movement speed, 3 have light radius
+        q(boots(i, ["30% increased Movement Speed"] if i < 27 else ["15% increased Light Radius"]))
+    q(boots(0, ["30% increased Movement Speed"]))                                           # the same item again: not counted twice
+    client.post("/v1/query/batch", json={"league": Lg, "items": [boots(1, ["30% increased Movement Speed"]), {"base": "Drakeskin Boots", "rarity": "unique", "name": "X", "mods": ["a", "b"]}]})
+    assert main.market.db.execute("select count(*) from worn").fetchone()[0] == 30
+    assert json.loads(main.market.db.execute("select mods from worn limit 1").fetchone()[0])[0].count("#") >= 1   # mod types only: no rolls
+    # for sale (a plain sample, grp "sample-..."): 50 boots, 10 with movement speed, 30 with light radius
+    ls = lambda a, b: [{"iid": f"s{i}", "base": "Drakeskin Boots", "div": 1 + i, "mods": {"e": ["+70 to maximum [Life]"] + (["25% increased [MovementSpeed|Movement Speed]"] if i < 10 else []) + (["12% increased Light Radius"] if i >= 20 else [])}} for i in range(a, b)]
+    for a in (0, 25):
+        client.post("/v1/market", json={"league": Lg, "base": "Drakeskin Boots", "grp": f"sample-{a}", "listings": ls(a, a + 25)})
+    # listings a pricing search returned don't count as "for sale" here: they were chosen for sharing the item's mods
+    client.post("/v1/market", json={"league": Lg, "base": "Drakeskin Boots", "grp": "S1", "listings": [{**x, "iid": "p" + x["iid"]} for x in ls(0, 10)]})
+    main.market.learn()
+    d = {x["mod"]: x for x in client.get("/v1/market/learned", params={"league": Lg}).json()["demand"]}
+    ms, lr = d["#% increased Movement Speed"], d["#% increased Light Radius"]
+    assert ms["worn"] == 0.9 and ms["listed"] == 0.2 and ms["verdict"] == "wanted" and ms["n_listed"] == 50
+    assert lr["worn"] == 0.1 and lr["listed"] == 0.6 and lr["verdict"] == "unwanted"
+    assert d["# to maximum Life"]["verdict"] == "normal"                                    # on everything, worn or not
+    assert main.market.demand(Lg, "armour.boots", "#% increased Movement Speed") == "wanted"
+    assert main.market.demand(Lg, "armour.gloves", "#% increased Movement Speed") is None   # nothing known about gloves
+
+
+def test_wanted_mods_are_searched_first_and_never_dropped_as_filler(client, monkeypatch):
+    import app.main as main
+    Lg = "Standard"
+    it = {"base": "Drakeskin Boots", "rarity": "rare", "mods": ["+80 to maximum Life", "+30% to Fire Resistance", "30% increased Movement Speed", "15% increased Light Radius"]}
+    before = client.post("/v1/query", json={"league": Lg, "item": it}).json()
+    assert any("Light Radius" in f["text"] and f.get("skip") for f in before["filters"])    # hand-made list: filler
+    main.market.dem = {Lg: {"armour.boots": {"#% increased Light Radius": (0.6, 0.1, 5.5)}}}
+    after = client.post("/v1/query", json={"league": Lg, "item": it}).json()
+    lr = next(f for f in after["filters"] if "Light Radius" in f["text"])
+    assert not lr.get("skip")                                                               # players wear it: searched
+    main.market.dem = {Lg: {"armour.boots": {"#% increased Light Radius": (0.02, 0.3, 0.1)}}}
+    assert any("Light Radius" in f["text"] and f.get("skip") for f in client.post("/v1/query", json={"league": Lg, "item": it}).json()["filters"])

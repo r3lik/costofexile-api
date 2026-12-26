@@ -163,6 +163,16 @@ def readyz():
     return {"ok": True, "stats_age_s": int(time.time() - stats.loaded_at)}
 
 
+# Learn from what players wear: off until the privacy page that describes it is live (COST_LEARN_WORN=1).
+LEARN_WORN = os.environ.get("COST_LEARN_WORN") == "1"
+
+
+def worn(league: str, cat: str | None, item) -> None:
+    """Note an equipped rare's category and mod types (no rolls, nothing about the player) for demand learning."""
+    if LEARN_WORN and item.rarity in (None, "rare"):
+        market.wear(league, cat, item.base, item.mods)
+
+
 @app.post("/v1/query")
 def query(body: QueryIn, req: Request):
     limit(req, 60, 60)
@@ -170,6 +180,7 @@ def query(body: QueryIn, req: Request):
         raise HTTPException(503, "Stat list not loaded yet.")
     q = build_query(body.item.model_dump(), stats, market=market, league=body.league)
     key = fingerprint(q["category"] or body.item.base, q["matched"])
+    worn(body.league, q["category"], body.item)
     return {"key": key, "matched": [m["line"] for m in q["matched"]], "unmatched": q["unmatched"],
             "category": q["category"], "filters": q["filters"],
             "strict": q["strict"], "loose": q["loose"], "widest": q["widest"], "ceil": q["ceil"],
@@ -187,6 +198,7 @@ def query_batch(body: BatchIn, req: Request):
     for it in body.items:
         q = build_query(it.model_dump(), stats, market=market, league=body.league)
         key = fingerprint(q["category"] or it.base, q["matched"])
+        worn(body.league, q["category"], it)
         out.append({"key": key, "matched": len(q["matched"]), "unmatched": q["unmatched"],
                     "category": q["category"], "filters": q["filters"],
                     "strict": q["strict"], "loose": q["loose"], "widest": q["widest"], "ceil": q["ceil"], "url": trade_url(body.league, q["strict"]),

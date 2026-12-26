@@ -94,6 +94,11 @@
      "id": "explicit.stat_1671376347",
      "text": "#% to Lightning Resistance",
      "type": "explicit"
+    },
+    {
+     "id": "explicit.stat_1263695895",
+     "text": "#% increased Light Radius",
+     "type": "explicit"
     }
    ]
   },
