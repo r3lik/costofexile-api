@@ -316,6 +316,7 @@ def test_boots_require_movement_speed():
         assert g["type"] == "and" and g["filters"][0]["id"] == "explicit.ms" and g["filters"][0]["value"]["min"] == 35, k   # its own tier, not 30%
     ids = {x["id"] for g in q["strict"]["query"]["stats"] for x in g["filters"]}
     assert "explicit.freeze" not in ids and "explicit.defl" not in ids
+    assert q["loose"] == q["strict"]          # 3 other mods: never a wider search stricter than the main one
     assert [f["text"] for f in q["filters"] if f.get("key")] == ["+35% increased Movement Speed"] or \
         [f["text"] for f in q["filters"] if f.get("key")] == ["35% increased Movement Speed"]
 

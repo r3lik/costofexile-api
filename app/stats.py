@@ -315,10 +315,12 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     # two evasion rolls and mana match a 91% res / 120 life helmet, all priced at 1c. Weapons: 75% of the DPS.
     anchors, others = opt[:2], opt[2:]
 
-    def anchored(share: float, extra: dict | None) -> dict:
+    def anchored(share: float, extra, ease: float = 1.0) -> dict:
         stats = list(req)
         for m in anchors:
             f = one(m)
+            if ease != 1.0:     # widest search: the anchors themselves a bit lower
+                f = [{**x, "value": {"min": (math.floor(x["value"]["min"] * ease) if float(x["value"]["min"]).is_integer() else round(x["value"]["min"] * ease, 2))}} if "value" in x else x for x in f]
             stats.append({"type": "and", "filters": f} if len(f) == 1 else {"type": "count", "value": {"min": 1}, "filters": f})
         if extra:
             stats.append(extra)
@@ -326,9 +328,12 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
         if pdps:
             filt["equipment_filters"] = {"filters": {"pdps": {"min": math.floor(pdps * share)}}}
         return {"query": {**base, "filters": filt, "stats": stats}, "sort": {"price": "asc"}}
-    if n >= 3:
-        rest_pool = [f for m in others for f in one(m)]
-        loose = anchored(0.75, {"type": "count", "value": {"min": 1}, "filters": rest_pool} if rest_pool else None)
+    # 5+ mods: both anchors + any one other; 4: just the anchors; 3 or fewer: about half (the main search is
+    # already "2 of 3", so the helper skips an identical wider search).
+    if n >= 5:
+        loose = anchored(0.75, {"type": "count", "value": {"min": 1}, "filters": [f for m in others for f in one(m)]})
+    elif n == 4:
+        loose = anchored(0.75, None)
     else:
         loose = search(n - max(1, -(-n // 2)), 0.75)
     # Widest search, when the wider one still finds fewer than 3: what makes the item valuable and little else.
@@ -343,8 +348,10 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
         if pdps:
             filt["equipment_filters"] = {"filters": {"pdps": {"min": math.floor(pdps * 0.7)}}}
         widest = {"query": {**base, "filters": filt, "stats": stats}, "sort": {"price": "asc"}}
-    elif n >= 4:
+    elif n >= 5:
         widest = anchored(0.7, None)
+    elif n == 4:
+        widest = anchored(0.7, None, ease=0.85)
     # what the item page lists under "Trade search"
     shown = [{"text": m["line"], "min": min_value(m, roll) if m["value"] else None, "pseudo": m.get("kind") == "pseudo",
               "level": bool(LEVEL_RE.search(m["line"])), "key": m in keys, "lift": lift(m) or None} for m in picked]
