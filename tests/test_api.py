@@ -438,3 +438,30 @@ def test_upgrades_can_exclude_uniques(client):
     q = lambda **k: client.post("/v1/upgrades/query", json={"league": "Standard", "item": glove, "goal": "life", **k}).json()["query"]["query"]["filters"]["type_filters"]["filters"]
     assert "rarity" not in q()
     assert q(no_uniques=True)["rarity"] == {"option": "nonunique"}
+
+
+def test_spirit_is_kept_and_searchable(client):
+    amu = {"base": "Bloodstone Amulet", "rarity": "rare", "mods": ["Desecrated: +33 to Spirit", "+60 to maximum Life", "+23% to Lightning Resistance"]}
+    # pricing: spirit is a key mod (always required)
+    r = client.post("/v1/query", json={"league": "Standard", "item": amu}).json()
+    assert any("Spirit" in f["text"] and f.get("key") for f in r["filters"])
+    # upgrades for life never drop the spirit you have
+    q = client.post("/v1/upgrades/query", json={"league": "Standard", "item": amu, "goal": "all", "gain": 0.05}).json()
+    sp = [g for g in q["query"]["query"]["stats"] if g["type"] == "count"]
+    assert sp and sp[0]["filters"][0]["value"]["min"] == 33 and q["now"]["spirit"] == 33
+    # and spirit is a goal of its own
+    q2 = client.post("/v1/upgrades/query", json={"league": "Standard", "item": amu, "goal": "spirit", "gain": 0.1}).json()
+    assert q2["current"] == 33 and q2["target"] == 38
+    s = client.post("/v1/upgrades/score", json={"item": amu, "goal": "all", "listings": [{"iid": "a", "base": "Bloodstone Amulet", "div": 1,
+        "mods": {"e": ["+90 to maximum Life", "+20 to [Spirit]"]}}]}).json()["scores"][0]
+    assert s["diff"]["spirit"] == -13
+
+
+def test_boot_upgrades_keep_movement_speed(client):
+    boots = {"base": "Studded Boots", "rarity": "rare", "mods": ["25% increased Movement Speed", "+119 to maximum Life"]}
+    q = client.post("/v1/upgrades/query", json={"league": "Standard", "item": boots, "goal": "all", "gain": 0.05}).json()["query"]["query"]
+    f = {x["id"]: x["value"]["min"] for g in q["stats"] if g["type"] == "and" for x in g["filters"]}
+    assert f["pseudo.pseudo_increased_movement_speed"] == 25
+    slow = client.post("/v1/upgrades/query", json={"league": "Standard", "item": {**boots, "mods": ["+119 to maximum Life"]}, "goal": "life", "gain": 0.05}).json()["query"]["query"]
+    f2 = {x["id"]: x["value"]["min"] for g in slow["stats"] if g["type"] == "and" for x in g["filters"]}
+    assert f2["pseudo.pseudo_increased_movement_speed"] == 10

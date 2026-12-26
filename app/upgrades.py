@@ -15,7 +15,12 @@ from .stats import CATEGORIES, PSEUDO_PARTS, template, weapon_pdps
 DEFENCES: dict[str, list[float]] = json.loads((Path(__file__).parent / "assets" / "defences.json").read_text())
 RES_PARTS = {k: v for k, v in PSEUDO_PARTS.items() if "Resistance" in k}
 
+# "+# to Spirit" in every form an item can carry it (global and local ids; normal, implicit, fractured, desecrated,
+# rune, crafted): one "count at least 1" group matches whichever the listing has
+SPIRIT_IDS = [f"{k}.stat_{n}" for k in ("explicit", "implicit", "fractured", "desecrated", "rune", "crafted") for n in ("3981240776", "2704225257")]
+
 GOALS = {   # goal -> (label, unit, smallest gain worth showing, trade filter)
+    "spirit": ("Spirit", "spirit", 5, ("spirit", None)),
     # Life + resistances + energy shield from mods, one point each: an item that gives more of the three together
     # than the equipped one (the trade site's "weighted sum" filter searches exactly this)
     "all": ("Life + Res + ES", "points", 10, ("weight", None)),
@@ -49,7 +54,7 @@ def plain(line) -> str:
 def item_stats(base: str, lines: list[str], quality: float = 0, ext: dict | None = None) -> dict:
     """What one item gives: life, total resistances (chaos included; 'all elemental' counts three times),
     armour/evasion/ES, movement speed, physical DPS. ext = the trade site's own numbers for a listing (exact)."""
-    out = {"all": 0.0, "esm": 0.0, "life": 0.0, "res": 0.0, "ms": 0.0, "ar": 0.0, "ev": 0.0, "es": 0.0, "dps": 0.0, "fire": 0.0, "cold": 0.0,
+    out = {"spirit": 0.0, "all": 0.0, "esm": 0.0, "life": 0.0, "res": 0.0, "ms": 0.0, "ar": 0.0, "ev": 0.0, "es": 0.0, "dps": 0.0, "fire": 0.0, "cold": 0.0,
            "lightning": 0.0, "chaos": 0.0}
     inc = {"ar": 0.0, "ev": 0.0, "es": 0.0}
     flat = {"ar": 0.0, "ev": 0.0, "es": 0.0}
@@ -66,6 +71,8 @@ def item_stats(base: str, lines: list[str], quality: float = 0, ext: dict | None
                 out["res"] += v
         elif t == "#% increased Movement Speed":
             out["ms"] += v
+        elif t == "# to Spirit":
+            out["spirit"] += v
         elif t in INC:
             for d in INC[t]:
                 inc[d] += v
@@ -113,6 +120,12 @@ def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res:
         stats.append({"id": fid, "value": {"min": target}, "disabled": False})
     else:
         filters["equipment_filters"] = {"filters": {fid: {"min": target}}}
+    # Boots without movement speed are useless: boot upgrades keep at least the speed you have (10% minimum)
+    if cat == "armour.boots" and goal != "ms":
+        stats.append({"id": "pseudo.pseudo_increased_movement_speed", "value": {"min": int(max(now["ms"], 10))}, "disabled": False})
+    spirit_min = target if goal == "spirit" else now["spirit"]   # never suggest losing spirit: builds depend on it
+    if spirit_min > 0:
+        groups.append({"type": "count", "value": {"min": 1}, "filters": [{"id": i, "value": {"min": int(spirit_min)}, "disabled": False} for i in SPIRIT_IDS]})
     if keep_res and goal not in ("res", "all") and now["res"] > 0:
         stats.append({"id": "pseudo.pseudo_total_resistance", "value": {"min": int(now["res"])}, "disabled": False})
     if isinstance(item.get("req"), int) and 0 < item["req"] < 100:   # only items this character can wear
@@ -134,7 +147,7 @@ def score(item: dict, goal: str, listings: list[dict]) -> list[dict]:
         mods = l.get("mods") if isinstance(l.get("mods"), dict) else {}
         lines = [x for k in ("i", "e", "f", "d", "r", "n", "c") for x in (mods.get(k) or [])]
         s = item_stats(str(l.get("base") or ""), lines, 0, l.get("ext") if isinstance(l.get("ext"), dict) else None)
-        diff = {k: round(s[k] - now[k], 1) for k in ("all", "life", "res", "esm", "fire", "cold", "lightning", "chaos", "es", "ar", "ev", "dps", "ms")
+        diff = {k: round(s[k] - now[k], 1) for k in ("spirit", "all", "life", "res", "esm", "fire", "cold", "lightning", "chaos", "es", "ar", "ev", "dps", "ms")
                 if round(s[k] - now[k], 1)}
         g = s[goal] - now[goal]
         div = l.get("div") if isinstance(l.get("div"), (int, float)) else None

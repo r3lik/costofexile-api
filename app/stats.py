@@ -41,12 +41,15 @@ FILLER = {
 # Mods that decide what an item is worth, like skill levels: always required. Boots without movement speed are
 # vendor trash whatever else they roll; a 35% MS boot priced at 1c because "3 of 6 mods" matched 1324 boots
 # without it.
-KEY_MODS = {"#% increased Movement Speed"}
+# Spirit pays for auras, heralds and persistent buffs: a build either has the spirit it needs or doesn't work, so
+# items with it sell on it (like movement speed on boots).
+KEY_MODS = {"#% increased Movement Speed", "# to Spirit", "#% increased Spirit"}
 TWINK_BELOW = 70   # level requirement under which searches only compare items wearable at that level
 
 
 def is_key(m: dict) -> bool:
-    return bool(LEVEL_RE.search(m["line"])) or template(m["line"])[0] in KEY_MODS
+    line = re.sub(r"^(?:Fractured|Desecrated):\s*", "", m["line"])   # a desecrated "+33 to Spirit" is still spirit
+    return bool(LEVEL_RE.search(line)) or template(line)[0] in KEY_MODS
 
 
 PDPS_MODS = {"#% increased Physical Damage", "Adds # to # Physical Damage", "#% increased Attack Speed"}
