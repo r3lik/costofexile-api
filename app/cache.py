@@ -30,14 +30,20 @@ create index if not exists runs_at on runs(at);
 RUNS_DAYS = 30
 
 
-def cheap_end(prices: list[float]) -> float | None:
+def cheap_end(prices: list[float], fair: bool = False) -> float | None:
     """What the item sells for: the cheapest real listing, since that's what a buyer pays and what a seller must
     beat. One suspiciously cheap listing (under 40% of the next one, with 3+ listings) is skipped as bait or a
     mispriced item that's already gone; the helper already drops bait among 6+ listings. Same rule as the site
-    (assets/pricing.js)."""
+    (assets/pricing.js).
+
+    fair (trial, see stats.EXPERIMENTS): the cheapest listing when it sits within the market, i.e. at half the
+    median of the listings read or more; otherwise the median. A lone cheap listing far under the rest is a steal
+    that will be gone, not the price."""
     s = sorted(p for p in prices if p > 0)
     if not s:
         return None
+    if fair:
+        return s[0] if len(s) < 3 or s[0] >= 0.5 * statistics.median(s) else statistics.median(s)
     if len(s) >= 3 and s[0] < 0.4 * s[1]:
         s = s[1:]
     return s[0]
@@ -46,10 +52,10 @@ def cheap_end(prices: list[float]) -> float | None:
 WALL = 1.5   # listings priced within 1.5x of the cheapest real one stand "at the same price"
 
 
-def wall(prices: list[float]) -> int:
+def wall(prices: list[float], fair: bool = False) -> int:
     """How many listings sit at about the cheapest price. One lone cheap listing is a seller's guess; five within
     1.5x of each other is a price the market agrees on."""
-    low = cheap_end(prices)
+    low = cheap_end(prices, fair)
     return sum(1 for p in prices if low is not None and low <= p <= low * WALL)
 
 
@@ -90,20 +96,20 @@ class PriceCache:
                          ",".join(f"{p:.4f}" for p in top) if ceil is not None else None, ctotal))
         self.db.commit()
 
-    def get(self, key: str, league: str) -> dict | None:
+    def get(self, key: str, league: str, fair: bool = False) -> dict | None:
         rows = self.db.execute("select prices, at, total, ceil, ctotal from contrib where key=? and league=? and at>? order by at desc",
                                (key, league, time.time() - self.ttl)).fetchall()
         if not rows:
             return None
         # each contributor's own cheapest real listing, then the median of those: one bad actor can't drag it far
         lists = [[float(x) for x in p.split(",")] for p, *_ in rows]
-        per = [cheap_end(l) for l in lists]
+        per = [cheap_end(l, fair) for l in lists]
         listings = sum(len(l) for l in lists)
         out = {"div": statistics.median(per), "contributors": len(rows), "listings": listings,
                "spread": (max(per) - min(per)) / statistics.median(per) if len(per) > 1 else None,
                "updated": max(r[1] for r in rows),
                # the newest search's evidence, for the confidence rating
-               "wall": wall(lists[0]), "seen": len(lists[0]), "total": next((r[2] for r in rows if r[2] is not None), None)}
+               "wall": wall(lists[0], fair), "seen": len(lists[0]), "total": next((r[2] for r in rows if r[2] is not None), None)}
         tops = [(cheap_end([float(x) for x in r[3].split(",")]) if r[3] else None, r[4]) for r in rows if r[3] is not None]
         if tops:    # someone ran the "as good as yours" search: its cheapest listing (None = nothing that good is listed)
             found = [t for t, _ in tops if t is not None]

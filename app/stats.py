@@ -247,10 +247,11 @@ EXPERIMENTS: dict[str, str] = {
              "mod required, at 90% of its roll or better. In a deep market the main search (may miss one mod, 80% "
              "of each roll) matches thousands of items and the cheapest of thousands is always floor junk: 9 of 10 "
              "sampled listings asking 5 ex to 1.3 div were priced at 1 ex.",
-    "widen": "When the main search matches fewer than 8 listings, use the wider search if it finds 3 to 300. The "
-             "cheapest of three or four listings is one seller's hope: a jewel was priced 6 div from 3 listings and "
-             "1 div two hours later when a fourth appeared. The wider search contains the main one's listings, so "
-             "its cheapest is never dearer: an item is not priced above what a nearly-as-good one costs.",
+    "jewel": "Jewels: the main search requires every mod, the wider one may miss one, and there is no widest "
+             "search. A jewel is its exact combination of mods: one with 3 of 4 asked 1, 6 and 9 div while the "
+             "123 that shared 2 of 4 started at 2 c.",
+    "fair": "The price is the cheapest listing unless that is under half the median of the listings read; then it "
+            "is the median. Three listings at 1, 6 and 9 div were priced 1 div, which the owner called a steal.",
 }
 TIGHT_ROLL = 0.9     # the tight search: each mod at 90% of its roll or better...
 TIGHT_FROM = 300     # ...used when the main search matched at least this many listings
@@ -475,6 +476,10 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
         widest = anchored(0.7, None)
     elif n == 4:
         widest = anchored(0.7, None, ease=0.85)
+    # Trial "jewel" (see EXPERIMENTS): all mods, then all but one, then nothing wider.
+    jewel_all = "jewel" in trying and cat == "jewel" and n >= 2
+    if jewel_all:
+        loose, strict, widest = search(1 if n >= 3 else 0, 0.75), search(0, 0.85), None
     # what the item page lists under "Trade search"
     shown = [{"text": m["line"], "min": min_value(m, roll) if m["value"] else None, "pseudo": m.get("kind") == "pseudo",
               "level": bool(LEVEL_RE.search(m["line"])), "key": m in keys, "lift": lift(m) or None,
@@ -489,5 +494,7 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     if req_max:   # ... and the level cap (5-level steps), so twink prices aren't shared with endgame ones
         keyed.append({"ids": ["req"], "value": req_max // 5 * 5, "line": "req"})
         shown.insert(0, {"text": f"Level requirement {req_max} or lower", "min": None, "pseudo": False, "level": False, "req": True})
+    if jewel_all:     # a different search: its prices get their own key
+        keyed.append({"ids": ["all-mods"], "value": None, "line": "all mods"})
     return {"strict": strict, "loose": loose, "widest": widest, "ceil": ceil, "tight": tight, "matched": keyed, "unmatched": unmatched,
             "category": cat, "filters": shown}

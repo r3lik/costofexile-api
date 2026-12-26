@@ -762,7 +762,7 @@ def test_a_trial_price_stays_on_the_testing_sites_and_a_plain_one_is_shared(clie
     ask = lambda h: client.post("/v1/query", json={"league": "Standard", "item": HOOD}, headers=h).json()
     post = lambda h, **k: client.post("/v1/prices", json={"league": "Standard", **k}, headers=h)
     q = ask(B)
-    assert (q["widen_below"], q["widen_max"]) == (8, 300) and ask(Lv)["widen_below"] is None
+    assert q["widen_below"] is None and ask(Lv)["widen_below"] is None        # the "widen" trial was dropped
     # the main search matched 40 on beta: a plain result, shared with the live site
     assert post(B, key=q["key"], prices=[1.0, 1.1, 1.2], total=40, mode="strict", first=40, cat="armour.helmet").status_code == 204
     assert main.prices.db.execute("select cat from runs").fetchall() == [("armour.helmet",)]
@@ -770,13 +770,53 @@ def test_a_trial_price_stays_on_the_testing_sites_and_a_plain_one_is_shared(clie
     # the tighter search decided a price on beta: beta sees it, live keeps the shared one
     assert post(B, key=q["key_trial"], prices=[3.0, 3.1, 3.2], total=25, mode="tight", first=5000, trial=True).status_code == 204
     assert ask(B)["cached"]["div"] == 3.0 and ask(Lv)["cached"]["div"] == 1.0
-    # a shared price a trial rule would have changed (5 matches: widen; 5000: tighten) isn't reused on beta
+    # a shared price a trial rule would have changed (5000 matches: tighten) isn't reused on beta
     main.prices.db.execute("delete from contrib"); main.prices.db.commit()
-    for total in (5, 5000):
+    for total in (5000,):
         post(Lv, key=q["key"], prices=[2.0, 2.1, 2.2], total=total, mode="strict", first=total)
         assert ask(Lv)["cached"]["div"] == 2.0 and ask(B)["cached"] is None, total
     post(Lv, key=q["key"], prices=[2.0, 2.1, 2.2])                          # an older page: no count, so not reused either
     assert ask(B)["cached"] is None
     rows = main.prices.db.execute("select mode, total, first, n, div, wall, trial from runs order by at").fetchall()
-    assert rows[0] == ("strict", 40, 40, 3, 1.0, 3, 0) and rows[1] == ("tight", 25, 5000, 3, 3.0, 3, 1) and len(rows) == 5   # the record behind the report
+    assert rows[0] == ("strict", 40, 40, 3, 1.0, 3, 0) and rows[1] == ("tight", 25, 5000, 3, 3.0, 3, 1) and len(rows) == 4   # the record behind the report
     assert post(B, key=q["key"], prices=[1.0], mode="made-up").status_code == 422
+
+
+def test_jewels_match_every_mod_on_the_testing_sites(client):
+    """A jewel is its exact combination of mods: all of them, then all but one, and no widest search."""
+    jewel = {"base": "Emerald", "rarity": "rare", "mods": ["+120 to maximum Life", "+38% to Fire Resistance", "54% increased Evasion Rating", "+30% to Cold Resistance"]}
+    ask = lambda o, it=jewel: client.post("/v1/query", json={"league": "Standard", "item": it}, headers={"Origin": o}).json()
+    live, beta = ask("https://costofexile.com"), ask("https://beta.costofexile.com")
+    if live["category"] != "jewel":
+        import pytest; pytest.skip("the sample data has no jewel base")
+    count = lambda q: next(g for g in q["query"]["stats"] if g["type"] == "count")
+    n = len(count(live["strict"])["filters"])
+    assert count(live["strict"])["value"]["min"] == n - 1                      # live: may miss one
+    assert count(beta["strict"])["value"]["min"] == n                          # beta: every mod
+    assert count(beta["loose"])["value"]["min"] == n - 1 and beta["widest"] is None
+    assert beta["key"] != live["key"]
+    hood = ask("https://beta.costofexile.com", HOOD), ask("https://costofexile.com", HOOD)
+    assert hood[0]["strict"] == hood[1]["strict"]                              # other items: unchanged
+
+
+def test_fair_price_rule_is_a_trial():
+    """Cheapest when it sits within the market, the median when it is far below it."""
+    from app.cache import cheap_end, wall
+    assert cheap_end([1, 6, 9]) == 6 == cheap_end([1, 6, 9], fair=True)       # one bait listing: both rules skip it
+    assert cheap_end([0.0346, 1, 6, 9]) == 1                                   # the old rule skips only one
+    assert cheap_end([0.0346, 1, 6, 9], fair=True) == 3.5
+    assert cheap_end([2, 2, 15], fair=True) == 2                               # the cheapest is the market
+    assert cheap_end([0.44, 0.44, 0.45, 0.53, 1, 1, 1], fair=True) == 0.44
+    assert cheap_end([0.0085, 0.0085, 0.0141, 0.0141, 0.0141, 0.0254], fair=True) == 0.0085   # a deep market's floor stays the price
+    assert cheap_end([0.22, 1, 1, 1.55, 2], fair=True) == 1 == cheap_end([0.22, 1, 1, 1.55, 2])
+    assert cheap_end([0.007, 0.03], fair=True) == 0.007                        # two listings: no market to compare with
+    assert wall([1, 6, 9], fair=True) == 2
+
+
+def test_cached_price_follows_the_asking_sites_rule(client):
+    B, Lv = {"Origin": "https://beta.costofexile.com"}, {"Origin": "https://costofexile.com"}
+    ask = lambda h: client.post("/v1/query", json={"league": "Standard", "item": HOOD}, headers=h).json()
+    q = ask(Lv)
+    client.post("/v1/prices", json={"league": "Standard", "key": q["key"], "prices": [0.03, 1, 6, 9], "total": 40, "mode": "strict", "first": 40}, headers=Lv)
+    assert ask(Lv)["cached"]["div"] == 1 and ask(Lv)["fair"] is False
+    assert ask(B)["cached"]["div"] == 3.5 and ask(B)["fair"] is True
