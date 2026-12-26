@@ -390,3 +390,20 @@ def test_market_recent_searches_weigh_more():
     old, new = 0.5 ** (40 / 14), 1.0
     assert wmedian([(0.69, old)] * 3 + [(0.0, new)] * 2) == 0.0
     assert wmedian([(1, 1), (2, 1), (3, 1)]) == 2
+
+
+def test_upgrades_read_trade_mod_tags_and_combined_goal(client):
+    glove = {"base": "Utility Wraps", "rarity": "rare", "mods": ["+69 to maximum Life", "+30% to Fire Resistance", "+20% to Cold Resistance"]}
+    # trade listings tag their mods: "[Resistances|Fire Resistance]"
+    lst = {"iid": "a", "base": "Utility Wraps", "div": 2, "mods": {"e": ["+80 to maximum [Life]", "+40% to [Resistances|Fire Resistance]",
+           "+25% to [Resistances|Cold Resistance]", "+30 to maximum [EnergyShield|Energy Shield]"]}}
+    s = client.post("/v1/upgrades/score", json={"item": glove, "goal": "life", "listings": [lst]}).json()["scores"][0]
+    assert s["gain"] == 11 and s["diff"]["fire"] == 10
+    a = client.post("/v1/upgrades/score", json={"item": glove, "goal": "all", "listings": [lst]}).json()["scores"][0]
+    assert a["gain"] == 11 + 15 + 30          # life + res + ES from mods, one point each
+    q = client.post("/v1/upgrades/query", json={"league": "Standard", "item": glove, "goal": "all", "gain": 0.05}).json()
+    g = q["query"]["query"]["stats"][0]
+    assert q["current"] == 119 and g["type"] == "weight" and g["value"]["min"] == 125
+    assert {f["id"] for f in g["filters"]} == {"pseudo.pseudo_total_life", "pseudo.pseudo_total_resistance", "pseudo.pseudo_total_energy_shield"}
+    from app.market import tmpl
+    assert tmpl("+30% to [Resistances|Fire Resistance]") == "#% to Fire Resistance"

@@ -32,9 +32,14 @@ FILLER_LIFT = 1.15      # at most +15%: doesn't move the price
 KEY_LIFT = 3.0          # 3x or more: decides the price
 
 
+TAG2, TAG1 = re.compile(r"\[[^\]|]*\|([^\]]*)\]"), re.compile(r"\[([^\]|]*)\]")
+
+
 def tmpl(line: str) -> str:
-    """'+90 to maximum Life' -> '# to maximum Life' (the same shape stats.template gives)."""
-    return NUM.sub("#", str(line)).replace("+#", "#").strip()
+    """'+30% to [Resistances|Fire Resistance]' -> '#% to Fire Resistance' (trade tags stripped; the shape
+    stats.template gives)."""
+    line = TAG1.sub(r"\1", TAG2.sub(r"\1", str(line)))
+    return NUM.sub("#", line).replace("+#", "#").strip()
 
 
 def wmedian(pairs: list[tuple[float, float]]) -> float:

@@ -16,6 +16,9 @@ DEFENCES: dict[str, list[float]] = json.loads((Path(__file__).parent / "assets" 
 RES_PARTS = {k: v for k, v in PSEUDO_PARTS.items() if "Resistance" in k}
 
 GOALS = {   # goal -> (label, unit, smallest gain worth showing, trade filter)
+    # Life + resistances + energy shield from mods, one point each: an item that gives more of the three together
+    # than the equipped one (the trade site's "weighted sum" filter searches exactly this)
+    "all": ("Life + Res + ES", "points", 10, ("weight", None)),
     "life": ("Life", "life", 20, ("stat", "pseudo.pseudo_total_life")),
     "res": ("Resistances", "% res", 10, ("stat", "pseudo.pseudo_total_resistance")),
     "es": ("Energy Shield", "ES", 20, ("equip", "es")),
@@ -32,18 +35,25 @@ INC = {  # "% increased ..." mod -> which defences it raises
 }
 FLAT = {"# to Armour": "ar", "# to Evasion Rating": "ev", "# to maximum Energy Shield": "es"}
 PREFIX = re.compile(r"^(?:Fractured|Desecrated|Crafted|Enchanted|Implicit):\s*", re.I)
+# Trade listings write mods with tags: "+30% to [Resistances|Fire Resistance]", "[EnergyShield|Energy Shield]",
+# "[Life]". Strip them to the plain text the game shows, or no mod would match.
+TAG2, TAG1 = re.compile(r"\[[^\]|]*\|([^\]]*)\]"), re.compile(r"\[([^\]|]*)\]")
+
+
+def plain(line: str) -> str:
+    return TAG1.sub(r"\1", TAG2.sub(r"\1", str(line)))
 
 
 def item_stats(base: str, lines: list[str], quality: float = 0, ext: dict | None = None) -> dict:
     """What one item gives: life, total resistances (chaos included; 'all elemental' counts three times),
     armour/evasion/ES, movement speed, physical DPS. ext = the trade site's own numbers for a listing (exact)."""
-    out = {"life": 0.0, "res": 0.0, "ms": 0.0, "ar": 0.0, "ev": 0.0, "es": 0.0, "dps": 0.0, "fire": 0.0, "cold": 0.0,
+    out = {"all": 0.0, "esm": 0.0, "life": 0.0, "res": 0.0, "ms": 0.0, "ar": 0.0, "ev": 0.0, "es": 0.0, "dps": 0.0, "fire": 0.0, "cold": 0.0,
            "lightning": 0.0, "chaos": 0.0}
     inc = {"ar": 0.0, "ev": 0.0, "es": 0.0}
     flat = {"ar": 0.0, "ev": 0.0, "es": 0.0}
     matched = []
     for raw in lines:
-        line = PREFIX.sub("", str(raw))
+        line = PREFIX.sub("", plain(raw))
         t, nums = template(line)
         v = nums[0] if nums else 0
         if t == "# to maximum Life":
@@ -59,12 +69,15 @@ def item_stats(base: str, lines: list[str], quality: float = 0, ext: dict | None
                 inc[d] += v
         elif t in FLAT:
             flat[FLAT[t]] += v
+            if t == "# to maximum Energy Shield":
+                out["esm"] += v
         matched.append({"line": line, "nums": nums, "value": v})
     ar, ev, es = DEFENCES.get(base, [0, 0, 0])
     for d, b in (("ar", ar), ("ev", ev), ("es", es)):
         if b or flat[d]:
             out[d] = round((b + flat[d]) * (1 + (inc[d] + (quality or 0)) / 100))
     out["dps"] = weapon_pdps(base, matched, quality or 0) or 0.0
+    out["all"] = out["life"] + out["res"] + out["esm"]
     for k in ("ar", "ev", "es"):
         if ext and isinstance(ext.get(k), (int, float)):
             out[k] = float(ext[k])
@@ -80,20 +93,26 @@ def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res:
     label, unit, step, (kind, fid) = GOALS[goal]
     now = item_stats(item["base"], item.get("mods") or [], item.get("quality") or 0)
     cur = now[goal]
-    target = max(cur * (1 + gain), cur + step)
+    target = max(cur * (1 + gain), cur + (step if gain >= 0.1 else step / 2))
     target = round(target, 1) if goal == "dps" else int(-(-target // 1))
     cat = CATEGORIES.get(item["base"])
     filters: dict = {"type_filters": {"filters": {"category": {"option": cat}}} if cat else {"filters": {}}}
     stats = []
-    if kind == "stat":
+    groups = []
+    if kind == "weight":
+        groups.append({"type": "weight", "value": {"min": target}, "filters": [
+            {"id": "pseudo.pseudo_total_life", "value": {"weight": 1}, "disabled": False},
+            {"id": "pseudo.pseudo_total_resistance", "value": {"weight": 1}, "disabled": False},
+            {"id": "pseudo.pseudo_total_energy_shield", "value": {"weight": 1}, "disabled": False}]})
+    elif kind == "stat":
         stats.append({"id": fid, "value": {"min": target}, "disabled": False})
     else:
         filters["equipment_filters"] = {"filters": {fid: {"min": target}}}
-    if keep_res and goal != "res" and now["res"] > 0:
+    if keep_res and goal not in ("res", "all") and now["res"] > 0:
         stats.append({"id": "pseudo.pseudo_total_resistance", "value": {"min": int(now["res"])}, "disabled": False})
     if budget_ex:
         filters["trade_filters"] = {"filters": {"price": {"max": round(budget_ex, 1)}}}   # exalted orb equivalent
-    query = {"status": {"option": "available"}, "filters": filters, "stats": [{"type": "and", "filters": stats}] if stats else []}
+    query = {"status": {"option": "available"}, "filters": filters, "stats": groups + ([{"type": "and", "filters": stats}] if stats else [])}
     if not cat:
         query["type"] = item["base"]
     return {"goal": goal, "label": label, "unit": unit, "current": cur, "target": target, "now": now,
@@ -108,7 +127,7 @@ def score(item: dict, goal: str, listings: list[dict]) -> list[dict]:
         mods = l.get("mods") if isinstance(l.get("mods"), dict) else {}
         lines = [x for k in ("i", "e", "f", "d", "r", "n", "c") for x in (mods.get(k) or [])]
         s = item_stats(str(l.get("base") or ""), lines, 0, l.get("ext") if isinstance(l.get("ext"), dict) else None)
-        diff = {k: round(s[k] - now[k], 1) for k in ("life", "res", "fire", "cold", "lightning", "chaos", "es", "ar", "ev", "dps", "ms")
+        diff = {k: round(s[k] - now[k], 1) for k in ("all", "life", "res", "fire", "cold", "lightning", "chaos", "es", "ar", "ev", "dps", "ms")
                 if round(s[k] - now[k], 1)}
         g = s[goal] - now[goal]
         div = l.get("div") if isinstance(l.get("div"), (int, float)) else None
