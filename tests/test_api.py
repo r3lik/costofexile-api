@@ -321,6 +321,29 @@ def test_boots_require_movement_speed():
         [f["text"] for f in q["filters"] if f.get("key")] == ["35% increased Movement Speed"]
 
 
+def test_key_mods_compared_within_their_tier():
+    """Twink boots (25% MS, 119 life, 41% res, level 42) priced at 19 div: every boots listing with MS >= 25 plus
+    life and res had 35% MS (5-50 div). The near-twin with 25% asked 1 div. Key rolls get a ceiling."""
+    from app.stats import StatIndex, build_query
+    ix = StatIndex(Path("/nonexistent"), "t")
+    ix._build({"result": [{"id": "explicit", "entries": [
+        {"id": "explicit.ms", "text": "#% increased Movement Speed", "type": "explicit"},
+        {"id": "explicit.life", "text": "# to maximum Life", "type": "explicit"},
+        {"id": "explicit.mana", "text": "# to maximum Mana", "type": "explicit"},
+        {"id": "explicit.light", "text": "#% to Lightning Resistance", "type": "explicit"},
+        {"id": "explicit.chaos", "text": "#% to Chaos Resistance", "type": "explicit"},
+        {"id": "explicit.melee", "text": "# to Level of all Melee Skills", "type": "explicit"}]}]})
+    q = build_query({"base": "Studded Boots", "req": 42, "mods": ["25% increased Movement Speed", "+119 to maximum Life",
+        "+50 to maximum Mana", "+20% to Lightning Resistance", "+11% to Chaos Resistance"]}, ix)
+    for k in ("strict", "loose", "widest"):
+        v = q[k]["query"]["stats"][0]["filters"][0]["value"]
+        assert v == {"min": 25, "max": 28}, (k, v)       # 30% and 35% boots are a different item
+    assert all("max" not in f.get("value", {}) for g in q["ceil"]["query"]["stats"] for f in g["filters"])
+    assert [f.get("max") for f in q["filters"] if f.get("key")] == [28]
+    g = build_query({"base": "Utility Wraps", "mods": ["+2 to Level of all Melee Skills", "+80 to maximum Life"]}, ix)
+    assert g["strict"]["query"]["stats"][0]["filters"][0]["value"] == {"min": 2, "max": 2}   # +2 is not +3
+
+
 def test_market_learns_which_mods_move_prices(client):
     L = "Learn League"
     lst = lambda i, mods, div: {"iid": f"x{i}", "base": "Utility Wraps", "mods": {"e": mods}, "div": div}

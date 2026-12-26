@@ -219,6 +219,23 @@ def min_value(m: dict, roll: float) -> float | int:
     return round(v * roll, 2)
 
 
+KEY_SPAN = 1.15   # key mods are compared within about one tier of their own roll
+
+
+def key_max(m: dict) -> float | int | None:
+    """Highest roll a comparable may have on a KEY mod. Twink boots with 25% movement speed were priced at
+    19 div because every boots listing with 25% or more that also had life and resistance had 35%: those sell
+    for 5-50 div, while the near-twin with 25% asked 1 div. A clearly better key roll is a different item, so
+    skill levels match exactly (+2 is not +3) and other key mods stay within ~15% (25% MS: 25-28, not 30/35)."""
+    v = m.get("value")
+    if not v:
+        return None
+    if LEVEL_RE.search(m["line"]):
+        return int(round(v))
+    top = v * KEY_SPAN
+    return math.floor(top) if all(float(x).is_integer() for x in m.get("nums", [v])) else round(top, 2)
+
+
 def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int = 6, market=None, league: str | None = None) -> dict:
     """Search for items like this one: same item category, its best mods at >= 80% of its rolls.
 
@@ -318,9 +335,11 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     need = [m for m in picked if m in keys]
     opt = [m for m in picked if m not in need]
     one = lambda m: [{"id": i, **val(m), "disabled": False} for i in m["ids"]]
+    # key mods: this roll up to about one tier above it (see key_max); the "as good as yours" search keeps no cap
+    capped = lambda m: [{**f, "value": {**f["value"], "max": key_max(m)}} if "value" in f and key_max(m) is not None else f for f in one(m)]
     req = []
     for m in need:
-        req.append({"type": "and", "filters": one(m)} if len(m["ids"]) == 1 else {"type": "count", "value": {"min": 1}, "filters": one(m)})
+        req.append({"type": "and", "filters": capped(m)} if len(m["ids"]) == 1 else {"type": "count", "value": {"min": 1}, "filters": capped(m)})
     pool = [f for m in opt for f in one(m)]
     n = len(opt)
     cat = CATEGORIES.get(item["base"])
@@ -412,7 +431,8 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
         widest = anchored(0.7, None, ease=0.85)
     # what the item page lists under "Trade search"
     shown = [{"text": m["line"], "min": min_value(m, roll) if m["value"] else None, "pseudo": m.get("kind") == "pseudo",
-              "level": bool(LEVEL_RE.search(m["line"])), "key": m in keys, "lift": lift(m) or None} for m in picked]
+              "level": bool(LEVEL_RE.search(m["line"])), "key": m in keys, "lift": lift(m) or None,
+              **({"max": key_max(m)} if m in need and key_max(m) is not None else {})} for m in picked]
     shown += [{"text": m["line"], "min": None, "pseudo": False, "level": False, "skip": True} for m in skipped]
     if pdps:
         shown.insert(0, {"text": f"{pdps:g} physical DPS", "min": math.floor(pdps * 0.85), "pseudo": False, "level": False, "pdps": True})
