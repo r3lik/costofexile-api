@@ -191,7 +191,7 @@ def min_value(m: dict, roll: float) -> float | int:
     return round(v * roll, 2)
 
 
-def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int = 6) -> dict:
+def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int = 6, market=None, league: str | None = None) -> dict:
     """Search for items like this one: same item category, its best mods at >= 80% of its rolls.
 
     Resistances, life, mana and attributes are searched as the trade site's pseudo totals (all sources summed),
@@ -245,9 +245,16 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     # most valuable first; the trade site query keeps up to max_mods filters
     first = [pm(k, totals[k]) for k in ("ele", X, "life") if k in totals]
     later = [pm(k, totals[k]) for k in ("mana", "str", "dex", "int", "all") if k in totals]
-    filler = [m for m in rest if template(m["line"])[0] in FILLER]
+    # What the market taught us (app/market.py): per item category, which mods move the price. Used once a mod
+    # has been seen in enough searches; until then the hand-made FILLER / KEY_MODS lists decide.
+    cat_ = CATEGORIES.get(item["base"])
+    learned = (lambda m: market.verdict(league, cat_, template(m["line"])[0])) if market else (lambda m: None)
+    lift = (lambda m: market.lift(league, cat_, template(m["line"])[0]) or 0) if market else (lambda m: 0)
+    hand_key = lambda m: is_key(m)
+    filler = [m for m in rest if not hand_key(m) and (template(m["line"])[0] in FILLER or learned(m) == "filler")]
     rest = [m for m in rest if m not in filler]
-    keys = [m for m in rest if is_key(m)]
+    rest.sort(key=lambda m: -lift(m))   # strongest mods first (stable: unknown ones keep their order)
+    keys = [m for m in rest if hand_key(m) or learned(m) == "key"]
     rest = keys + [m for m in rest if m not in keys]   # key mods first, so the 6-filter cap never drops them
     core = first + rest + later
     if keys:
@@ -259,7 +266,7 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     # Skill-level mods ("+4 to Level of all Projectile Skills") make or break an item's price: always required.
     # The others go in one group where a listing may miss one (main search) or about half (wider search).
     # A fractured/desecrated mod lists both its ids in that group (other listings carry it as a normal mod).
-    need = [m for m in picked if is_key(m)]
+    need = [m for m in picked if m in keys]
     opt = [m for m in picked if m not in need]
     one = lambda m: [{"id": i, **val(m), "disabled": False} for i in m["ids"]]
     req = []
@@ -307,7 +314,7 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
         widest = {"query": {**base, "filters": filt, "stats": stats}, "sort": {"price": "asc"}}
     # what the item page lists under "Trade search"
     shown = [{"text": m["line"], "min": min_value(m, roll) if m["value"] else None, "pseudo": m.get("kind") == "pseudo",
-              "level": bool(LEVEL_RE.search(m["line"])), "key": is_key(m)} for m in picked]
+              "level": bool(LEVEL_RE.search(m["line"])), "key": m in keys, "lift": lift(m) or None} for m in picked]
     shown += [{"text": m["line"], "min": None, "pseudo": False, "level": False, "skip": True} for m in skipped]
     if pdps:
         shown.insert(0, {"text": f"{pdps:g} physical DPS", "min": math.floor(pdps * 0.85), "pseudo": False, "level": False, "pdps": True})

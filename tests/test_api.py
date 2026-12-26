@@ -318,3 +318,39 @@ def test_boots_require_movement_speed():
     assert "explicit.freeze" not in ids and "explicit.defl" not in ids
     assert [f["text"] for f in q["filters"] if f.get("key")] == ["+35% increased Movement Speed"] or \
         [f["text"] for f in q["filters"] if f.get("key")] == ["35% increased Movement Speed"]
+
+
+def test_market_learns_which_mods_move_prices(client):
+    L = "Learn League"
+    lst = lambda i, mods, div: {"iid": f"x{i}", "base": "Utility Wraps", "mods": {"e": mods}, "div": div}
+    # 10 searches of gloves: +2 melee levels triples the price, "life per kill" changes nothing
+    for g in range(10):
+        ls = [lst(0, ["+2 to Level of all Melee Skills", "+80 to maximum Life"], 12), lst(1, ["+2 to Level of all Melee Skills", "Gain 20 Life per enemy killed"], 11),
+              lst(2, ["+80 to maximum Life", "Gain 20 Life per enemy killed"], 1.0), lst(3, ["+75 to maximum Life"], 1.1),
+              lst(4, ["Gain 20 Life per enemy killed", "+30% to Fire Resistance"], 0.9), lst(5, ["+30% to Fire Resistance"], 1.0)]
+        assert client.post("/v1/market", json={"league": L, "base": "Utility Wraps", "grp": f"S{g}", "listings": ls}).json()["stored"] == 6
+    from app import main
+    main.market.learn()
+    v = {m["mod"]: m for m in client.get("/v1/market/learned", params={"league": L}).json()["mods"]}
+    assert v["# to Level of all Melee Skills"]["verdict"] == "key" and v["# to Level of all Melee Skills"]["lift"] > 5
+    assert v["Gain # Life per enemy killed"]["verdict"] == "filler"
+    # nothing about sellers is stored even if sent
+    assert client.post("/v1/market", json={"league": L, "base": "Not A Base", "grp": "S", "listings": [lst(9, [], 1)]}).json()["stored"] == 0
+
+
+def test_upgrade_query_and_score(client):
+    glove = {"base": "Utility Wraps", "rarity": "rare", "mods": ["+69 to maximum Life", "+30% to Fire Resistance", "+20% to Cold Resistance"]}
+    r = client.post("/v1/upgrades/query", json={"league": "Standard", "item": glove, "goal": "life", "gain": 0.2, "budget_ex": 500, "keep_res": True}).json()
+    q = r["query"]["query"]
+    assert r["current"] == 69 and r["target"] == 89
+    f = {x["id"]: x["value"]["min"] for x in q["stats"][0]["filters"]}
+    assert f == {"pseudo.pseudo_total_life": 89, "pseudo.pseudo_total_resistance": 50}
+    assert q["filters"]["trade_filters"]["filters"]["price"]["max"] == 500
+    assert q["filters"]["type_filters"]["filters"]["category"]["option"].startswith("armour.")
+    s = client.post("/v1/upgrades/score", json={"item": glove, "goal": "life", "listings": [
+        {"iid": "a", "base": "Utility Wraps", "div": 2, "mods": {"e": ["+110 to maximum Life", "+45% to Fire Resistance"]}, "ext": {"ev": 300, "es": 60}}]}).json()["scores"][0]
+    assert s["gain"] == 41 and s["pct"] == 59 and s["per_div"] == 20.5
+    assert s["diff"]["fire"] == 15 and s["diff"]["cold"] == -20
+    # ES from the base, increased % and quality
+    es = client.post("/v1/upgrades/query", json={"league": "Standard", "item": {**glove, "mods": ["50% increased Evasion and Energy Shield"]}, "goal": "es", "gain": 0.1}).json()
+    assert es["current"] == 36   # 24 base x 1.5

@@ -41,7 +41,9 @@ from .history import PriceHistory
 from .graveyard import Graveyard
 from .shares import ShareStore
 from . import preview
-from .stats import StatIndex, build_query
+from .stats import CATEGORIES, StatIndex, build_query
+from .market import Market
+from . import upgrades
 
 DATA = Path(os.environ.get("COST_DATA", "/data"))
 UA = os.environ.get("COST_UA", "CostofExile/0.1 (+https://costofexile.com)")
@@ -61,6 +63,7 @@ stats = StatIndex(DATA / "stats.json", UA)
 prices = PriceCache(DATA / "prices.sqlite", ttl=int(float(os.environ.get("COST_TTL_H", "24")) * 3600))
 shares = ShareStore(DATA / "shares.sqlite")
 graveyard = Graveyard(DATA / "graveyard.sqlite")
+market = Market(DATA / "market.sqlite")
 history = PriceHistory(DATA / "history.sqlite", os.environ.get("COST_SITE", "https://costofexile.com"), UA)
 
 
@@ -158,7 +161,7 @@ def query(body: QueryIn, req: Request):
     limit(req, 60, 60)
     if not stats.by_kind:
         raise HTTPException(503, "Stat list not loaded yet.")
-    q = build_query(body.item.model_dump(), stats)
+    q = build_query(body.item.model_dump(), stats, market=market, league=body.league)
     key = fingerprint(q["category"] or body.item.base, q["matched"])
     return {"key": key, "matched": [m["line"] for m in q["matched"]], "unmatched": q["unmatched"],
             "category": q["category"], "filters": q["filters"],
@@ -175,13 +178,70 @@ def query_batch(body: BatchIn, req: Request):
         raise HTTPException(503, "Stat list not loaded yet.")
     out = []
     for it in body.items:
-        q = build_query(it.model_dump(), stats)
+        q = build_query(it.model_dump(), stats, market=market, league=body.league)
         key = fingerprint(q["category"] or it.base, q["matched"])
         out.append({"key": key, "matched": len(q["matched"]), "unmatched": q["unmatched"],
                     "category": q["category"], "filters": q["filters"],
                     "strict": q["strict"], "loose": q["loose"], "widest": q["widest"], "url": trade_url(body.league, q["strict"]),
                     "cached": prices.get(key, body.league)})
     return {"items": out}
+
+
+class MarketIn(BaseModel):
+    league: str = Field(max_length=80)
+    base: str = Field(max_length=80)
+    grp: str = Field(min_length=1, max_length=80)          # the trade search id: its listings are compared together
+    listings: list[dict] = Field(default_factory=list, max_length=20)
+
+
+@app.post("/v1/market")
+def market_add(body: MarketIn, req: Request):
+    """Listings a player's trade search saw (item + price only), to learn which mods move prices."""
+    limit(req, 60, 60)
+    cat = CATEGORIES.get(body.base)
+    if not cat:
+        return {"stored": 0}
+    return {"stored": market.add(body.league, cat, body.grp, body.listings)}
+
+
+@app.get("/v1/market/learned")
+def market_learned(league: str, req: Request, resp: Response):
+    limit(req, 30, 60)
+    resp.headers["Cache-Control"] = "public, max-age=600"
+    return market.summary(league)
+
+
+class UpgradeIn(BaseModel):
+    league: str = Field(max_length=80)
+    item: Item
+    goal: str = Field(max_length=10)
+    gain: float = Field(default=0.1, ge=0, le=5)
+    budget_ex: Optional[float] = Field(default=None, gt=0, le=10_000_000)
+    keep_res: bool = True
+
+
+@app.post("/v1/upgrades/query")
+def upgrade_query(body: UpgradeIn, req: Request):
+    limit(req, 60, 60)
+    try:
+        q = upgrades.build(body.item.model_dump(), body.goal, body.gain, body.budget_ex, body.keep_res)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {**q, "url": trade_url(body.league, q["query"])}
+
+
+class ScoreIn(BaseModel):
+    item: Item
+    goal: str = Field(max_length=10)
+    listings: list[dict] = Field(default_factory=list, max_length=20)
+
+
+@app.post("/v1/upgrades/score")
+def upgrade_score(body: ScoreIn, req: Request):
+    limit(req, 120, 60)
+    if body.goal not in upgrades.GOALS:
+        raise HTTPException(400, "unknown goal")
+    return {"scores": upgrades.score(body.item.model_dump(), body.goal, body.listings)}
 
 
 @app.get("/v1/prices/{key}")
@@ -327,7 +387,7 @@ def preview_link(name: str, req: Request):
 async def upkeep():
     while True:
         for job in (stats.load,      # refreshes from GGG only when the file is a day old
-                    prices.prune, shares.prune,
+                    prices.prune, shares.prune, market.prune, market.learn,
                     history.daily):  # downloads only when today's prices aren't stored yet
             try:
                 await asyncio.to_thread(job)
