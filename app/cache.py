@@ -36,14 +36,14 @@ def cheap_end(prices: list[float], fair: bool = False) -> float | None:
     mispriced item that's already gone; the helper already drops bait among 6+ listings. Same rule as the site
     (assets/pricing.js).
 
-    fair (trial, see stats.EXPERIMENTS): the cheapest listing when it sits within the market, i.e. at half the
-    median of the listings read or more; otherwise the median. A lone cheap listing far under the rest is a steal
-    that will be gone, not the price."""
+    fair (trial, see stats.EXPERIMENTS): the cheapest listing when it sits within the market (at half the median
+    of the listings read, or more) or when a second listing agrees with it (within 1.5x); otherwise the median.
+    A lone cheap listing far under the rest is a steal that will be gone, not the price."""
     s = sorted(p for p in prices if p > 0)
     if not s:
         return None
-    if fair:
-        return s[0] if len(s) < 3 or s[0] >= 0.5 * statistics.median(s) else statistics.median(s)
+    if fair:      # two listings that agree (within WALL of each other) are a market, however far above them the rest sit
+        return s[0] if len(s) < 3 or s[0] >= 0.5 * statistics.median(s) or s[1] <= WALL * s[0] else statistics.median(s)
     if len(s) >= 3 and s[0] < 0.4 * s[1]:
         s = s[1:]
     return s[0]

@@ -809,6 +809,9 @@ def test_fair_price_rule_is_a_trial():
     assert cheap_end([0.44, 0.44, 0.45, 0.53, 1, 1, 1], fair=True) == 0.44
     assert cheap_end([0.0085, 0.0085, 0.0141, 0.0141, 0.0141, 0.0254], fair=True) == 0.0085   # a deep market's floor stays the price
     assert cheap_end([0.22, 1, 1, 1.55, 2], fair=True) == 1 == cheap_end([0.22, 1, 1, 1.55, 2])
+    assert cheap_end([1, 1.2, 6, 9, 10], fair=True) == 1                       # two agreeing cheap listings are the market
+    assert cheap_end([1, 1.6, 6, 9, 10], fair=True) == 6                       # 1.6 doesn't agree with 1: a lone listing
+    assert cheap_end([0.03, 1, 1.1, 6, 9], fair=True) == 1.1
     assert cheap_end([0.007, 0.03], fair=True) == 0.007                        # two listings: no market to compare with
     assert wall([1, 6, 9], fair=True) == 2
 
