@@ -157,7 +157,8 @@ def feed_market(base: str, body: dict) -> None:
     try:
         FEED["stored"] += api(base, "/v1/market", body).get("stored", 0)
     except Exception as e:
-        FEED["errors"].append(f"{type(e).__name__}: {e}"[:160])
+        detail = e.read()[:300].decode("utf-8", "replace") if isinstance(e, urllib.error.HTTPError) else ""
+        FEED["errors"].append(f"{type(e).__name__}: {e} {detail}"[:420])
 
 
 ORIGIN = "https://costofexile.com"     # --trial sends beta's, so our API answers with the search changes on trial
