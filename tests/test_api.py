@@ -431,3 +431,10 @@ def test_upgrade_score_reads_trade_mod_objects():
          "+11% to [Resistances|Cold Resistance]"]}}
     s = upgrades.score(item, "all", [l])[0]
     assert s["gain"] == 70 and s["diff"]["res"] == 11
+
+
+def test_upgrades_can_exclude_uniques(client):
+    glove = {"base": "Utility Wraps", "rarity": "rare", "mods": ["+69 to maximum Life"]}
+    q = lambda **k: client.post("/v1/upgrades/query", json={"league": "Standard", "item": glove, "goal": "life", **k}).json()["query"]["query"]["filters"]["type_filters"]["filters"]
+    assert "rarity" not in q()
+    assert q(no_uniques=True)["rarity"] == {"option": "nonunique"}

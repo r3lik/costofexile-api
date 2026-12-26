@@ -88,7 +88,7 @@ def item_stats(base: str, lines: list[str], quality: float = 0, ext: dict | None
     return out
 
 
-def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res: bool) -> dict:
+def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res: bool, no_uniques: bool = False) -> dict:
     """The trade search for one slot. gain = 0.2 for 'at least +20%'. budget_ex = max price in exalted equivalent."""
     if goal not in GOALS:
         raise ValueError("unknown goal")
@@ -98,7 +98,10 @@ def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res:
     target = max(cur * (1 + gain), cur + (step if gain >= 0.1 else step / 2))
     target = round(target, 1) if goal == "dps" else int(-(-target // 1))
     cat = CATEGORIES.get(item["base"])
-    filters: dict = {"type_filters": {"filters": {"category": {"option": cat}}} if cat else {"filters": {}}}
+    tf: dict = {"category": {"option": cat}} if cat else {}
+    if no_uniques:
+        tf["rarity"] = {"option": "nonunique"}
+    filters: dict = {"type_filters": {"filters": tf}}
     stats = []
     groups = []
     if kind == "weight":

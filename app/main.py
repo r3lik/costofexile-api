@@ -219,13 +219,14 @@ class UpgradeIn(BaseModel):
     gain: float = Field(default=0.1, ge=0, le=5)
     budget_ex: Optional[float] = Field(default=None, gt=0, le=10_000_000)
     keep_res: bool = True
+    no_uniques: bool = False
 
 
 @app.post("/v1/upgrades/query")
 def upgrade_query(body: UpgradeIn, req: Request):
     limit(req, 60, 60)
     try:
-        q = upgrades.build(body.item.model_dump(), body.goal, body.gain, body.budget_ex, body.keep_res)
+        q = upgrades.build(body.item.model_dump(), body.goal, body.gain, body.budget_ex, body.keep_res, body.no_uniques)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {**q, "url": trade_url(body.league, q["query"])}
