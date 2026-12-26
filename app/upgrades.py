@@ -1,5 +1,9 @@
-"""Upgrades: trade searches for items that beat an equipped item at one goal (life, resistances, a defence, weapon
-physical DPS, movement speed) within a budget, and scoring of the listings those searches return.
+"""Upgrades: trade searches for the best items within a budget that beat an equipped item at one goal (life,
+resistances, a defence, weapon physical DPS, movement speed), and scoring of the listings those searches return.
+
+The search asks for the STRONGEST items under the price cap (sorted by the goal, highest first), of the same armour
+type as the equipped one. Sorting by price instead returned the ten cheapest of 10 000 matches: 1 ex leftovers that
+passed the bar on life but were a different armour type (an evasion helmet "upgraded" to a pure energy shield tiara).
 
 The player's helper runs the search with their own login; this module only builds it and scores what comes back.
 Numbers are for the ITEM (what it adds), not the whole character: whole-character damage needs Path of Building.
@@ -39,6 +43,10 @@ INC = {  # "% increased ..." mod -> which defences it raises
     "#% increased Armour, Evasion and Energy Shield": ["ar", "ev", "es"],
 }
 FLAT = {"# to Armour": "ar", "# to Evasion Rating": "ev", "# to maximum Energy Shield": "es"}
+# "Bonded:" rune lines only work for one ascendancy: never counted
+BONDED = re.compile(r"^Bonded:", re.I)
+KEEP_DEF = 0.7      # an upgrade for life/resistances keeps at least this share of each defence the equipped item has
+TRADE_Q = 20        # the trade site lists armour/evasion/ES and DPS at 20% quality: compare the equipped item the same way
 PREFIX = re.compile(r"^(?:Fractured|Desecrated|Crafted|Enchanted|Implicit):\s*", re.I)
 # Trade listings write mods with tags: "+30% to [Resistances|Fire Resistance]", "[EnergyShield|Energy Shield]",
 # "[Life]". Strip them to the plain text the game shows, or no mod would match.
@@ -51,18 +59,32 @@ def plain(line) -> str:
     return TAG1.sub(r"\1", TAG2.sub(r"\1", str(line)))
 
 
-def item_stats(base: str, lines: list[str], quality: float = 0, ext: dict | None = None) -> dict:
+def item_stats(base: str, lines: list[str], quality: float = 0, ext: dict | None = None, runes: list | None = None) -> dict:
     """What one item gives: life, total resistances (chaos included; 'all elemental' counts three times),
-    armour/evasion/ES, movement speed, physical DPS. ext = the trade site's own numbers for a listing (exact)."""
+    armour/evasion/ES, movement speed, physical DPS. ext = the trade site's own numbers for a listing (exact).
+    runes = socketed rune lines: they only count toward armour/evasion/ES and weapon DPS (the trade site's figures
+    include them). Life and resistance from runes is never counted on either side: a rune is worth +75 life or +18%
+    resistance per socket and the buyer sockets their own, so counting them ranked rune-stuffed items as upgrades."""
     out = {"spirit": 0.0, "all": 0.0, "esm": 0.0, "life": 0.0, "res": 0.0, "ms": 0.0, "ar": 0.0, "ev": 0.0, "es": 0.0, "dps": 0.0, "fire": 0.0, "cold": 0.0,
            "lightning": 0.0, "chaos": 0.0}
     inc = {"ar": 0.0, "ev": 0.0, "es": 0.0}
     flat = {"ar": 0.0, "ev": 0.0, "es": 0.0}
     matched = []
-    for raw in lines:
+    own = len(lines)
+    for n, raw in enumerate(list(lines) + list(runes or [])):
         line = PREFIX.sub("", plain(raw))
+        if BONDED.match(line):
+            continue
         t, nums = template(line)
         v = nums[0] if nums else 0
+        if n >= own:                    # a rune: only what it does to the item's own defences and damage
+            if t in INC:
+                for d in INC[t]:
+                    inc[d] += v
+            elif t in FLAT and t != "# to maximum Energy Shield":
+                flat[FLAT[t]] += v
+            matched.append({"line": line, "nums": nums, "value": v})
+            continue
         if t == "# to maximum Life":
             out["life"] += v
         elif t in RES_PARTS:
@@ -84,7 +106,8 @@ def item_stats(base: str, lines: list[str], quality: float = 0, ext: dict | None
     ar, ev, es = DEFENCES.get(base, [0, 0, 0])
     for d, b in (("ar", ar), ("ev", ev), ("es", es)):
         if b or flat[d]:
-            out[d] = round((b + flat[d]) * (1 + (inc[d] + (quality or 0)) / 100))
+            # quality multiplies: a 296-evasion cap with 91% increased and 20% quality has 296 x 1.91 x 1.2 = 678
+            out[d] = round((b + flat[d]) * (1 + inc[d] / 100) * (1 + (quality or 0) / 100))
     out["dps"] = weapon_pdps(base, matched, quality or 0) or 0.0
     out["all"] = out["life"] + out["res"] + out["esm"]
     for k in ("ar", "ev", "es"):
@@ -95,12 +118,59 @@ def item_stats(base: str, lines: list[str], quality: float = 0, ext: dict | None
     return out
 
 
-def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res: bool, no_uniques: bool = False, index=None) -> dict:
-    """The trade search for one slot. gain = 0.2 for 'at least +20%'. budget_ex = max price in exalted equivalent."""
+# Rune-free searches: the trade site's "total life / total resistance" figures include socketed runes, so the
+# strongest-first search filled up with rune-stuffed items (gloves "with +155 life" that were +5 without their two
+# life runes). Weighing the item's own stat ids instead (normal, implicit, fractured, desecrated) leaves runes out.
+LIFE_T, ES_T = "# to maximum Life", "# to maximum Energy Shield"
+RES_T = {"#% to Fire Resistance": 1, "#% to Cold Resistance": 1, "#% to Lightning Resistance": 1, "#% to Chaos Resistance": 1,
+         "#% to all Elemental Resistances": 3}
+
+
+def bare_group(index, goal: str, target: float) -> dict | None:
+    if index is None or goal not in ("all", "life", "res"):
+        return None
+    f: list[dict] = []
+
+    def add(text: str, weight: int, kinds: tuple) -> None:
+        for k in kinds:
+            for i in index.by_kind.get(k, {}).get(text, []):
+                if not any(x["id"] == i for x in f):
+                    f.append({"id": i, "value": {"weight": weight}, "disabled": False})
+    if goal in ("all", "life"):
+        add(LIFE_T, 1, ("explicit", "implicit", "fractured", "desecrated"))
+    if goal in ("all", "res"):
+        for text, w in RES_T.items():
+            add(text, w, ("explicit", "implicit", "fractured") if w == 1 else ("explicit", "implicit"))
+    if goal == "all":
+        add(ES_T, 1, ("explicit",))
+    return {"type": "weight", "value": {"min": target}, "filters": f} if f else None
+
+
+def own_lines(item: dict) -> list:
+    """The equipped item's own lines: its mods, plus its implicits when the site sent them (never its runes)."""
+    return list(item.get("mods") or []) + list(item.get("imp") or [])
+
+
+def whole(item: dict) -> bool:
+    """True when the site sent the item's implicit lines (characters imported before it kept them don't): only
+    then can listings' implicits be counted without favouring the listing."""
+    return item.get("imp") is not None
+
+
+def equipped(item: dict) -> dict:
+    return item_stats(item["base"], own_lines(item), max(item.get("quality") or 0, TRADE_Q), runes=item.get("rmods") or [])
+
+
+def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res: bool, no_uniques: bool = False, index=None,
+          same_type: bool = True) -> dict:
+    """The trade search for one slot. gain = 0.2 for 'at least +20%'. budget_ex = max price in exalted equivalent.
+    Returns "alts": the same search in up to three forms, best first. The page uses the first and moves to the next
+    only if the trade site refuses one: "bare" (strongest first, runes left out), "best" (strongest first by the
+    trade site's totals, runes included), "cheap" (cheapest first)."""
     if goal not in GOALS:
         raise ValueError("unknown goal")
     label, unit, step, (kind, fid) = GOALS[goal]
-    now = item_stats(item["base"], item.get("mods") or [], item.get("quality") or 0)
+    now = equipped(item)
     cur = now[goal]
     target = max(cur * (1 + gain), cur + (step if gain >= 0.1 else step / 2))
     target = round(target, 1) if goal == "dps" else int(-(-target // 1))
@@ -118,17 +188,29 @@ def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res:
             {"id": "pseudo.pseudo_total_energy_shield", "value": {"weight": 1}, "disabled": False}]})
     elif kind == "stat":
         stats.append({"id": fid, "value": {"min": target}, "disabled": False})
-    else:
-        filters["equipment_filters"] = {"filters": {fid: {"min": target}}}
+    eq: dict = {fid: {"min": target}} if kind == "equip" else {}
+    # Same armour type: an evasion helmet is only compared with evasion helmets. Other types need other attributes
+    # and feed other parts of a build. Each defence the equipped item has stays at 70% or more; ones it lacks stay out.
+    kept = []
+    base_def = DEFENCES.get(item["base"])
+    if same_type and cat and cat.startswith("armour.") and base_def and any(base_def):
+        for d, b in zip(("ar", "ev", "es"), base_def):
+            if b:
+                kept.append(d)
+                eq.setdefault(d, {"min": int(now[d] * KEEP_DEF)})
+            elif d not in eq:
+                eq[d] = {"max": 0}
+    if eq:
+        filters["equipment_filters"] = {"filters": eq}
     # Boots without movement speed are useless: boot upgrades keep at least the speed you have (10% minimum)
     if cat == "armour.boots" and goal != "ms":
         stats.append({"id": "pseudo.pseudo_increased_movement_speed", "value": {"min": int(max(now["ms"], 10))}, "disabled": False})
     # "+N to Level of all X Skills" on the equipped item: an upgrade without it would gut the build, so require at
     # least the same levels of the same skills (in any form: normal, fractured, desecrated...)
     if index is not None:
-        for raw in item.get("mods") or []:
+        for raw in own_lines(item):
             line = PREFIX.sub("", plain(raw))
-            if not LEVEL_RE.search(line):
+            if BONDED.match(line) or not LEVEL_RE.search(line):
                 continue
             m = index.match(line)
             if not m or not m.get("value"):
@@ -146,21 +228,37 @@ def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res:
         filters["req_filters"] = {"filters": {"lvl": {"max": item["req"]}}}
     if budget_ex:
         filters["trade_filters"] = {"filters": {"price": {"max": round(budget_ex, 1)}}}   # exalted orb equivalent
-    query = {"status": {"option": "available"}, "filters": filters, "stats": groups + ([{"type": "and", "filters": stats}] if stats else [])}
-    if not cat:
-        query["type"] = item["base"]
-    return {"goal": goal, "label": label, "unit": unit, "current": cur, "target": target, "now": now,
-            "query": {"query": query, "sort": {"price": "asc"}}}
+    def whole_query(gs: list, ands: list) -> dict:
+        q = {"status": {"option": "available"}, "filters": filters, "stats": gs + ([{"type": "and", "filters": ands}] if ands else [])}
+        if not cat:
+            q["type"] = item["base"]
+        return q
+    query = whole_query(groups, stats)
+    # strongest first; trade sort keys: a weighted group is "statgroup.<its position>", a stat "stat.<id>", a property its name
+    sort = {"statgroup.0": "desc"} if kind == "weight" else {"stat." + fid: "desc"} if kind == "stat" else {fid: "desc"} if kind == "equip" else {"price": "asc"}
+    alts = [{"mode": "best", "query": {"query": query, "sort": sort}}]
+    if sort != {"price": "asc"}:
+        alts.append({"mode": "cheap", "query": {"query": query, "sort": {"price": "asc"}}})
+    bare = bare_group(index, goal, target)
+    if bare:   # the goal's own group goes first ("statgroup.0"); the trade-total version of it is dropped
+        rest = [g for g in groups if g.get("type") != "weight"]
+        ands = [s for s in stats if not (kind == "stat" and s["id"] == fid)]
+        alts.insert(0, {"mode": "bare", "query": {"query": whole_query([bare] + rest, ands), "sort": {"statgroup.0": "desc"}}})
+    return {"goal": goal, "label": label, "unit": unit, "current": cur, "target": target, "now": now, "kept": kept, "whole": whole(item),
+            "query": alts[0]["query"], "alts": alts}
 
 
 def score(item: dict, goal: str, listings: list[dict]) -> list[dict]:
     """Each listing's numbers next to the equipped item's: gain at the goal and what else changes."""
-    now = item_stats(item["base"], item.get("mods") or [], item.get("quality") or 0)
+    now = equipped(item)
+    # An equipped item sent without its implicit lines is compared on explicit mods only, both sides. Rune lines
+    # ("r") never count toward life or resistances; "n" are enchantments (permanent, e.g. from corruption).
+    kinds = ("i", "e", "f", "d", "n", "c") if whole(item) else ("e", "f", "d", "c")
     out = []
     for l in listings[:20]:
         mods = l.get("mods") if isinstance(l.get("mods"), dict) else {}
-        lines = [x for k in ("i", "e", "f", "d", "r", "n", "c") for x in (mods.get(k) or [])]
-        s = item_stats(str(l.get("base") or ""), lines, 0, l.get("ext") if isinstance(l.get("ext"), dict) else None)
+        lines = [x for k in kinds for x in (mods.get(k) or [])]
+        s = item_stats(str(l.get("base") or ""), lines, TRADE_Q, l.get("ext") if isinstance(l.get("ext"), dict) else None, runes=mods.get("r") or [])
         diff = {k: round(s[k] - now[k], 1) for k in ("spirit", "all", "life", "res", "esm", "fire", "cold", "lightning", "chaos", "es", "ar", "ev", "dps", "ms")
                 if round(s[k] - now[k], 1)}
         g = s[goal] - now[goal]

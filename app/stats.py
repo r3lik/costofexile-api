@@ -56,8 +56,8 @@ PDPS_MODS = {"#% increased Physical Damage", "Adds # to # Physical Damage", "#% 
 
 
 def weapon_pdps(base: str, matched: list[dict], quality: float = 0) -> float | None:
-    """Physical DPS the way the trade site shows it: (base + flat) x (1 + increased% + quality%) x attacks/second.
-    Runes aren't counted (we don't know their numbers), so this errs low, which keeps the search from being too strict."""
+    """Physical DPS the way the trade site shows it: (base + flat) x (1 + increased%) x (1 + quality%) x attacks/second.
+    Rune lines count when the caller passes them (items imported before runes were kept don't have them: errs low)."""
     w = WEAPONS.get(base)
     if not w:
         return None
@@ -71,7 +71,9 @@ def weapon_pdps(base: str, matched: list[dict], quality: float = 0) -> float | N
             inc += m["value"] or 0
         elif text == "#% increased Attack Speed":
             ias += m["value"] or 0
-    mult = 1 + (inc + (quality or 0)) / 100
+    # Quality multiplies (it doesn't add to "% increased"): a 388% + 36% rune + 20% quality cannon lists 333-773 from a
+    # 53-123 base = 53 x 5.24 x 1.2. Adding quality to the increase put our figure up to 15% under the trade site's.
+    mult = (1 + inc / 100) * (1 + (quality or 0) / 100)
     return round((lo + hi) / 2 * mult * (1000 / t) * (1 + ias / 100), 1)
 
 # Mods that the trade site sums into "pseudo" totals. Searching the total (e.g. 70% elemental resistance in any
@@ -227,7 +229,9 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     # Weapons: their value is mostly damage, which depends on the base AND the damage mods. Searching physical DPS
     # (the trade site's own filter) covers both, so a top-tier base isn't compared with a cheap one, and the damage
     # mods drop out of the mod filters.
-    pdps = weapon_pdps(item["base"], matched, item.get("quality") or 0) if str(CATEGORIES.get(item["base"], "")).startswith("weapon.") else None
+    # socketed runes raise a weapon's damage too ("36% increased Physical Damage"): counted in its DPS, never searched as mods
+    runes = [{"line": str(l), "nums": template(str(l))[1], "value": (template(str(l))[1] or [0])[0]} for l in item.get("rmods") or []]
+    pdps = weapon_pdps(item["base"], matched + runes, item.get("quality") or 0) if str(CATEGORIES.get(item["base"], "")).startswith("weapon.") else None
     if pdps and pdps >= 60:
         matched = [m for m in matched if template(m["line"])[0] not in PDPS_MODS]
     else:

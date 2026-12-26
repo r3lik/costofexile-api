@@ -74,6 +74,9 @@ class Item(BaseModel):
     mods: list[str] = Field(default_factory=list, max_length=20)
     quality: Optional[float] = Field(default=None, ge=0, le=40)   # weapons: counts toward physical DPS
     req: Optional[int] = Field(default=None, ge=1, le=100)        # level requirement (or the character's level): twink gear
+    # implicit and socketed-rune lines (not searched as mods): weapon DPS and upgrade comparisons count them
+    imp: Optional[list[str]] = Field(default=None, max_length=6)
+    rmods: Optional[list[str]] = Field(default=None, max_length=8)
 
 
 class QueryIn(BaseModel):
@@ -220,13 +223,14 @@ class UpgradeIn(BaseModel):
     budget_ex: Optional[float] = Field(default=None, gt=0, le=10_000_000)
     keep_res: bool = True
     no_uniques: bool = False
+    same_type: bool = True     # armour: only the equipped item's armour type (evasion stays evasion)
 
 
 @app.post("/v1/upgrades/query")
 def upgrade_query(body: UpgradeIn, req: Request):
     limit(req, 60, 60)
     try:
-        q = upgrades.build(body.item.model_dump(), body.goal, body.gain, body.budget_ex, body.keep_res, body.no_uniques, index=stats)
+        q = upgrades.build(body.item.model_dump(), body.goal, body.gain, body.budget_ex, body.keep_res, body.no_uniques, index=stats, same_type=body.same_type)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {**q, "url": trade_url(body.league, q["query"])}

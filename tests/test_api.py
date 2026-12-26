@@ -342,7 +342,7 @@ def test_market_learns_which_mods_move_prices(client):
 def test_upgrade_query_and_score(client):
     glove = {"base": "Utility Wraps", "rarity": "rare", "mods": ["+69 to maximum Life", "+30% to Fire Resistance", "+20% to Cold Resistance"]}
     r = client.post("/v1/upgrades/query", json={"league": "Standard", "item": glove, "goal": "life", "gain": 0.2, "budget_ex": 500, "keep_res": True}).json()
-    q = r["query"]["query"]
+    q = next(x for x in r["alts"] if x["mode"] == "best")["query"]["query"]     # the form that uses the trade site's totals
     assert r["current"] == 69 and r["target"] == 89
     f = {x["id"]: x["value"]["min"] for x in q["stats"][0]["filters"]}
     assert f == {"pseudo.pseudo_total_life": 89, "pseudo.pseudo_total_resistance": 50}
@@ -354,7 +354,7 @@ def test_upgrade_query_and_score(client):
     assert s["diff"]["fire"] == 15 and s["diff"]["cold"] == -20
     # ES from the base, increased % and quality
     es = client.post("/v1/upgrades/query", json={"league": "Standard", "item": {**glove, "mods": ["50% increased Evasion and Energy Shield"]}, "goal": "es", "gain": 0.1}).json()
-    assert es["current"] == 36   # 24 base x 1.5
+    assert es["current"] == 43   # 24 base x 1.5, at the trade site's 20% quality (x 1.2)
 
 
 def test_helmet_duplicate_stat_merged_and_anchored_wider_search():
@@ -402,7 +402,7 @@ def test_upgrades_read_trade_mod_tags_and_combined_goal(client):
     a = client.post("/v1/upgrades/score", json={"item": glove, "goal": "all", "listings": [lst]}).json()["scores"][0]
     assert a["gain"] == 11 + 15 + 30          # life + res + ES from mods, one point each
     q = client.post("/v1/upgrades/query", json={"league": "Standard", "item": glove, "goal": "all", "gain": 0.05}).json()
-    g = q["query"]["query"]["stats"][0]
+    g = next(x for x in q["alts"] if x["mode"] == "best")["query"]["query"]["stats"][0]
     assert q["current"] == 119 and g["type"] == "weight" and g["value"]["min"] == 125
     assert {f["id"] for f in g["filters"]} == {"pseudo.pseudo_total_life", "pseudo.pseudo_total_resistance", "pseudo.pseudo_total_energy_shield"}
     from app.market import tmpl
@@ -475,3 +475,75 @@ def test_upgrades_keep_skill_levels():
     assert lv and all(f["value"]["min"] == 2 for f in lv[0]["filters"])
     plain = main.upgrades.build({**bow, "mods": ["+60 to maximum Life"]}, "all", 0.05, None, True, index=main.stats)["query"]["query"]
     assert not [g for g in plain["stats"] if g["type"] == "count"]
+
+
+def test_quality_multiplies_like_the_game():
+    """Checked against Path of Building and real trade listings: quality is its own multiplier, not part of
+    "% increased". Adding it put armour up to 8% and weapon DPS up to 15% under the real figure."""
+    from app import upgrades
+    from app.stats import weapon_pdps
+    # Beast Salvation, Woven Cap (296 evasion): 37% + 54% increased, 20% quality -> Path of Building says 678
+    cap = upgrades.item_stats("Woven Cap", ["Fractured: 37% increased Evasion Rating", "54% increased Evasion Rating"], 20)
+    assert cap["ev"] == 678
+    # Trarthan Cannon (53-123, 1.4 attacks/s) with 388% increased + a 36% rune at 20% quality lists 333-773 = 774 DPS
+    line = lambda s, *n: {"line": s, "nums": list(n), "value": n[0]}
+    assert abs(weapon_pdps("Trarthan Cannon", [line("388% increased Physical Damage", 388), line("36% increased Physical Damage", 36)], 20) - 774.2) < 3
+
+
+def test_weapon_search_counts_rune_damage(client):
+    xbow = {"base": "Piercing Crossbow", "rarity": "rare", "quality": 20, "mods": ["106% increased Physical Damage", "19% increased Attack Speed"]}
+    pd = lambda it: client.post("/v1/query", json={"league": "Standard", "item": it}).json()["strict"]["query"]["filters"]["equipment_filters"]["filters"]["pdps"]["min"]
+    plain, runed = pd(xbow), pd({**xbow, "rmods": ["36% increased Physical Damage", "Bonded: 40% increased effect of Fully Broken Armour"]})
+    assert runed > plain * 1.1
+
+
+def test_upgrades_search_strongest_of_the_same_armour_type(client):
+    """Vexmora's evasion helmet (84 life, 25% res): the cheapest-first search returned ten 1 ex helmets out of
+    10 000, most of them energy shield tiaras and armour helms. Now: evasion only, strongest first, within budget."""
+    hood = {"base": "Leatherbound Hood", "rarity": "rare", "quality": 20, "mods": ["Fractured: +41 to Evasion Rating", "51% increased Evasion Rating",
+            "+84 to maximum Life", "+25% to Fire Resistance"]}
+    r = client.post("/v1/upgrades/query", json={"league": "Standard", "item": hood, "goal": "all", "gain": 0.05, "budget_ex": 1500}).json()
+    eq = r["query"]["query"]["filters"]["equipment_filters"]["filters"]
+    assert eq["ar"] == {"max": 0} and eq["es"] == {"max": 0} and eq["ev"]["min"] == int(r["now"]["ev"] * 0.7) and r["kept"] == ["ev"]
+    assert r["query"]["sort"] == {"statgroup.0": "desc"} and r["query"]["query"]["stats"][0]["type"] == "weight"
+    # three forms of the search, best first: runes left out, the trade site's totals, cheapest first
+    assert [x["mode"] for x in r["alts"]] == ["bare", "best", "cheap"] and r["alts"][0]["query"] == r["query"]
+    ids = [f["id"] for f in r["query"]["query"]["stats"][0]["filters"]]
+    assert "explicit.stat_3299347043" in ids and not any(i.startswith(("pseudo.", "rune.")) for i in ids)
+    best, cheap = r["alts"][1]["query"], r["alts"][2]["query"]
+    assert best["sort"] == {"statgroup.0": "desc"} and best["query"]["stats"][0]["filters"][0]["id"] == "pseudo.pseudo_total_life"
+    assert cheap["sort"] == {"price": "asc"} and cheap["query"] == best["query"]
+    life = client.post("/v1/upgrades/query", json={"league": "Standard", "item": hood, "goal": "life", "gain": 0.05}).json()
+    assert life["alts"][1]["query"]["sort"] == {"stat.pseudo.pseudo_total_life": "desc"}
+    lq = life["query"]["query"]["stats"]
+    assert lq[0]["type"] == "weight" and lq[0]["value"]["min"] == life["target"] and life["query"]["sort"] == {"statgroup.0": "desc"}
+    assert all(f["id"] != "pseudo.pseudo_total_life" for g in lq for f in g["filters"])                    # replaced, not doubled
+    assert any(f["id"] == "pseudo.pseudo_total_resistance" for g in lq for f in g["filters"])              # keep-res stays
+    ev = client.post("/v1/upgrades/query", json={"league": "Standard", "item": hood, "goal": "ev", "gain": 0.1}).json()
+    f = ev["query"]["query"]["filters"]["equipment_filters"]["filters"]
+    assert ev["query"]["sort"] == {"ev": "desc"} and f["ev"]["min"] == ev["target"] > ev["current"] and f["ar"] == {"max": 0}
+    # any armour type on request; rings have no armour type
+    free = client.post("/v1/upgrades/query", json={"league": "Standard", "item": hood, "goal": "all", "same_type": False}).json()
+    assert "equipment_filters" not in free["query"]["query"]["filters"]
+    ring = client.post("/v1/upgrades/query", json={"league": "Standard", "item": {"base": "Gold Ring", "mods": ["+120 to maximum Life"]}, "goal": "all"}).json()
+    assert "equipment_filters" not in ring["query"]["query"]["filters"] and ring["kept"] == []
+
+
+def test_upgrades_count_implicits_but_never_rune_life_or_res(client):
+    """A Sapphire Ring's +25% cold implicit was left off the equipped item but counted on every listing, so equal
+    items looked like upgrades. Runes are the opposite case: +75 life or +18% res per socket that the buyer can
+    socket into their own item, so they count on neither side."""
+    ring = {"base": "Sapphire Ring", "rarity": "rare", "mods": ["+60 to maximum Life"]}
+    twin = {"iid": "a", "base": "Sapphire Ring", "div": 1, "mods": {"i": ["+25% to [Resistances|Cold Resistance]"], "e": ["+60 to maximum [Life]"],
+            "r": ["+150 to maximum [Life]", "+18% to [Resistances|Fire Resistance]", "[ShamanOnlyMods|Bonded]: +20 to maximum [Life]"]}}
+    sc = lambda it: client.post("/v1/upgrades/score", json={"item": it, "goal": "all", "listings": [twin]}).json()["scores"][0]
+    assert sc(ring)["gain"] == 0                                                   # old import: explicit mods only, both sides
+    assert sc({**ring, "imp": ["+25% to Cold Resistance"]})["gain"] == 0           # same item: no gain, whatever its runes
+    assert sc({**ring, "imp": []})["gain"] == 25                                   # a ring base without the implicit: the listing's counts
+    assert sc({**ring, "imp": ["+25% to Cold Resistance"], "rmods": ["+18% to Fire Resistance"]})["gain"] == 0
+    q = client.post("/v1/upgrades/query", json={"league": "Standard", "item": {**ring, "imp": ["+25% to Cold Resistance"], "rmods": ["+18% to Fire Resistance"]}, "goal": "all", "gain": 0.1}).json()
+    assert q["current"] == 85 and q["whole"] is True
+    # runes do count where the trade site's own figures include them: an Iron Rune's "% increased" evasion
+    hood = {"base": "Woven Cap", "rarity": "rare", "quality": 20, "mods": ["54% increased Evasion Rating"], "imp": []}
+    from app import upgrades
+    assert upgrades.equipped({**hood, "rmods": ["18% increased Armour, Evasion and Energy Shield"]})["ev"] > upgrades.equipped(hood)["ev"]
