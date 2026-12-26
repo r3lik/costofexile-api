@@ -295,3 +295,26 @@ def test_filler_mods_skipped_and_widest_search():
     # an item made only of filler keeps it
     q2 = build_query({"base": "Utility Wraps", "mods": ["Gain 26 Life per enemy killed", "+69 to maximum Life"]}, ix)
     assert "explicit.lok" in ids(q2["strict"]) and q2["widest"] is None
+
+
+def test_boots_require_movement_speed():
+    """35% MS boots priced at 1c: the wide search let 1324 boots without movement speed match."""
+    from app.stats import StatIndex, build_query
+    ix = StatIndex(Path("/nonexistent"), "t")
+    ix._build({"result": [{"id": "explicit", "entries": [
+        {"id": "explicit.freeze", "text": "#% reduced Freeze Duration on you", "type": "explicit"},
+        {"id": "explicit.ms", "text": "#% increased Movement Speed", "type": "explicit"},
+        {"id": "explicit.eva", "text": "#% increased Evasion Rating", "type": "explicit"},
+        {"id": "explicit.life", "text": "# to maximum Life", "type": "explicit"},
+        {"id": "explicit.cold", "text": "#% to Cold Resistance", "type": "explicit"},
+        {"id": "explicit.defl", "text": "Gain Deflection Rating equal to #% of Evasion Rating", "type": "explicit"}]}]})
+    q = build_query({"base": "Drakeskin Boots", "mods": ["44% reduced Freeze Duration on you", "35% increased Movement Speed",
+        "86% increased Evasion Rating", "+94 to maximum Life", "+29% to Cold Resistance",
+        "Gain Deflection Rating equal to 21% of Evasion Rating"]}, ix)
+    for k in ("strict", "loose", "widest"):
+        g = q[k]["query"]["stats"][0]
+        assert g["type"] == "and" and g["filters"][0]["id"] == "explicit.ms" and g["filters"][0]["value"]["min"] == 28, k
+    ids = {x["id"] for g in q["strict"]["query"]["stats"] for x in g["filters"]}
+    assert "explicit.freeze" not in ids and "explicit.defl" not in ids
+    assert [f["text"] for f in q["filters"] if f.get("key")] == ["+35% increased Movement Speed"] or \
+        [f["text"] for f in q["filters"] if f.get("key")] == ["35% increased Movement Speed"]

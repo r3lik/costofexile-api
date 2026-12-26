@@ -30,11 +30,24 @@ WEAPONS: dict[str, list[int]] = json.loads((Path(__file__).parent / "assets" / "
 # Requiring them only narrows the search to the few items that happen to share them (a +2 melee glove with
 # "life per enemy killed" in its pool found one 45 div listing). Kept when an item has almost nothing else.
 FILLER = {
+    "#% reduced Freeze Duration on you", "#% reduced Chill Duration on you", "#% reduced Ignite Duration on you",
+    "#% reduced Shock Duration on you", "#% reduced Duration of Ignite, Shock and Chill on you",
+    "#% increased Stun Recovery", "#% reduced Poison Duration on you", "#% reduced Bleeding Duration on you",
     "Gain # Life per enemy killed", "Gain # Mana per enemy killed", "#% increased Light Radius",
     "#% reduced Attribute Requirements", "# to Stun Threshold", "#% increased Stun Threshold",
     "Gain # Life per Enemy Hit with Attacks", "#% increased Stun Duration", "# to Accuracy Rating",
     "Gain Deflection Rating equal to #% of Evasion Rating",
 }
+# Mods that decide what an item is worth, like skill levels: always required. Boots without movement speed are
+# vendor trash whatever else they roll; a 35% MS boot priced at 1c because "3 of 6 mods" matched 1324 boots
+# without it.
+KEY_MODS = {"#% increased Movement Speed"}
+
+
+def is_key(m: dict) -> bool:
+    return bool(LEVEL_RE.search(m["line"])) or template(m["line"])[0] in KEY_MODS
+
+
 PDPS_MODS = {"#% increased Physical Damage", "Adds # to # Physical Damage", "#% increased Attack Speed"}
 
 
@@ -234,7 +247,11 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     later = [pm(k, totals[k]) for k in ("mana", "str", "dex", "int", "all") if k in totals]
     filler = [m for m in rest if template(m["line"])[0] in FILLER]
     rest = [m for m in rest if m not in filler]
+    keys = [m for m in rest if is_key(m)]
+    rest = keys + [m for m in rest if m not in keys]   # key mods first, so the 6-filter cap never drops them
     core = first + rest + later
+    if keys:
+        core = keys + [m for m in core if m not in keys]
     skipped = filler if len(core) >= 3 else []   # an item with almost nothing else keeps its filler mods
     picked = (core + ([] if skipped else filler))[:max_mods]
     val = lambda m: {"value": {"min": min_value(m, roll)}} if m["value"] else {}
@@ -242,7 +259,7 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     # Skill-level mods ("+4 to Level of all Projectile Skills") make or break an item's price: always required.
     # The others go in one group where a listing may miss one (main search) or about half (wider search).
     # A fractured/desecrated mod lists both its ids in that group (other listings carry it as a normal mod).
-    need = [m for m in picked if LEVEL_RE.search(m["line"])]
+    need = [m for m in picked if is_key(m)]
     opt = [m for m in picked if m not in need]
     one = lambda m: [{"id": i, **val(m), "disabled": False} for i in m["ids"]]
     req = []
@@ -290,7 +307,7 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
         widest = {"query": {**base, "filters": filt, "stats": stats}, "sort": {"price": "asc"}}
     # what the item page lists under "Trade search"
     shown = [{"text": m["line"], "min": min_value(m, roll) if m["value"] else None, "pseudo": m.get("kind") == "pseudo",
-              "level": bool(LEVEL_RE.search(m["line"]))} for m in picked]
+              "level": bool(LEVEL_RE.search(m["line"])), "key": is_key(m)} for m in picked]
     shown += [{"text": m["line"], "min": None, "pseudo": False, "level": False, "skip": True} for m in skipped]
     if pdps:
         shown.insert(0, {"text": f"{pdps:g} physical DPS", "min": math.floor(pdps * 0.85), "pseudo": False, "level": False, "pdps": True})
