@@ -698,18 +698,22 @@ def test_wanted_mods_are_searched_first_and_never_dropped_as_filler(client, monk
 
 
 def test_trial_search_changes_only_reach_the_testing_sites(client, monkeypatch):
-    """costofexile.com keeps the proven search; beta. and dev. get the changes being tried, under their own price key."""
+    """costofexile.com keeps the proven search; beta. and dev. get the changes being tried, with a second key for
+    the prices a trial rule decides."""
     import app.main as main, app.stats as S
     ask = lambda origin: client.post("/v1/query", json={"league": "Standard", "item": HOOD}, headers={"Origin": origin} if origin else {}).json()
     live = ask("https://costofexile.com")
     monkeypatch.setattr(S, "EXPERIMENTS", {})
     assert ask("https://beta.costofexile.com")["key"] == live["key"]            # nothing on trial: same search, same key
     assert client.get("/v1/experiments", headers={"Origin": "https://beta.costofexile.com"}).json() == {"on": False, "trials": {}}
-    monkeypatch.setitem(S.EXPERIMENTS, "wider-life", "example trial")
-    assert ask("https://costofexile.com")["key"] == live["key"] and ask(None)["key"] == live["key"]
+    assert ask("https://beta.costofexile.com")["key_trial"] is None
+    monkeypatch.setitem(S.EXPERIMENTS, "tight", "example trial")
+    assert ask("https://costofexile.com")["key_trial"] is None and ask(None)["key_trial"] is None
     for origin in ("https://beta.costofexile.com", "https://dev.costofexile.com", "http://127.0.0.1:8431"):
-        assert ask(origin)["key"] != live["key"], origin
-    assert ask("https://beta.costofexile.com.evil.example")["key"] == live["key"]
+        a = ask(origin)
+        assert a["key"] == live["key"] and a["key_trial"] not in (None, live["key"]) and a["tight"], origin   # the item's key is the same everywhere
+    evil = ask("https://beta.costofexile.com.evil.example")
+    assert evil["key_trial"] is None and evil["tight"] is None
     assert client.get("/v1/experiments", headers={"Origin": "https://beta.costofexile.com"}).json()["on"] is True
 
 
@@ -719,7 +723,7 @@ def test_tight_search_is_a_trial_for_deep_markets(client):
     ask = lambda origin, item=HOOD: client.post("/v1/query", json={"league": "Standard", "item": item}, headers={"Origin": origin}).json()
     live, beta = ask("https://costofexile.com"), ask("https://beta.costofexile.com")
     assert live["tight"] is None and live["tight_from"] is None
-    assert beta["tight_from"] == 300 and beta["strict"] == live["strict"] and beta["key"] != live["key"]
+    assert beta["tight_from"] == 300 and beta["strict"] == live["strict"] and beta["key"] == live["key"] and beta["key_trial"]
     groups = beta["tight"]["query"]["stats"]
     assert all(g["type"] == "and" or g["value"]["min"] == 1 for g in groups)            # nothing may be missed
     mins = {f["id"]: f["value"]["min"] for g in groups for f in g["filters"]}
@@ -750,3 +754,45 @@ def test_feedback_is_stored_for_the_owner_and_never_readable_back(client):
     assert main.feedback.db.execute("select count(*), max(message) from feedback").fetchone() == (2, "line one\nline two end")
     assert client.get("/v1/feedback").status_code == 405                           # no way to read messages over the internet
     assert send().status_code == 200 and send().status_code == 429                 # 5 an hour per visitor
+
+
+def test_a_trial_price_stays_on_the_testing_sites_and_a_plain_one_is_shared(client):
+    """A price the plain main search decided is the same everywhere: stored under the item's key from any site.
+    One a trial rule decided (tighter or wider search) goes under key_trial, which costofexile.com never reads.
+    A testing site doesn't reuse a shared price that a trial rule would have changed."""
+    import app.main as main
+    B, Lv = {"Origin": "https://beta.costofexile.com"}, {"Origin": "https://costofexile.com"}
+    ask = lambda h: client.post("/v1/query", json={"league": "Standard", "item": HOOD}, headers=h).json()
+    post = lambda h, **k: client.post("/v1/prices", json={"league": "Standard", **k}, headers=h)
+    q = ask(B)
+    assert (q["widen_below"], q["widen_max"]) == (8, 300) and ask(Lv)["widen_below"] is None
+    # the main search matched 40 on beta: a plain result, shared with the live site
+    assert post(B, key=q["key"], prices=[1.0, 1.1, 1.2], total=40, mode="strict", first=40).status_code == 204
+    assert ask(Lv)["cached"]["div"] == 1.0 and ask(B)["cached"]["div"] == 1.0
+    # the tighter search decided a price on beta: beta sees it, live keeps the shared one
+    assert post(B, key=q["key_trial"], prices=[3.0, 3.1, 3.2], total=25, mode="tight", first=5000, trial=True).status_code == 204
+    assert ask(B)["cached"]["div"] == 3.0 and ask(Lv)["cached"]["div"] == 1.0
+    # a shared price a trial rule would have changed (5 matches: widen; 5000: tighten) isn't reused on beta
+    main.prices.db.execute("delete from contrib"); main.prices.db.commit()
+    for total in (5, 5000):
+        post(Lv, key=q["key"], prices=[2.0, 2.1, 2.2], total=total, mode="strict", first=total)
+        assert ask(Lv)["cached"]["div"] == 2.0 and ask(B)["cached"] is None, total
+    post(Lv, key=q["key"], prices=[2.0, 2.1, 2.2])                          # an older page: no count, so not reused either
+    assert ask(B)["cached"] is None
+    rows = main.prices.db.execute("select mode, total, first, n, div, wall, trial from runs order by at").fetchall()
+    assert rows[0] == ("strict", 40, 40, 3, 1.0, 3, 0) and rows[1] == ("tight", 25, 5000, 3, 3.0, 3, 1) and len(rows) == 5   # the record behind the report
+    assert post(B, key=q["key"], prices=[1.0], mode="made-up").status_code == 422
+
+
+def test_no_level_cap_is_a_trial(client):
+    """Low-level gear on the testing sites: searched like the same item at any level, and priced with it."""
+    glove = {"base": "Stocky Mitts", "rarity": "rare", "req": 33, "mods": ["+85 to maximum Life", "+30% to Fire Resistance", "+25% to Cold Resistance", "+40 to Armour"]}
+    ask = lambda item, origin: client.post("/v1/query", json={"league": "Standard", "item": item}, headers={"Origin": origin}).json()
+    live, beta = ask(glove, "https://costofexile.com"), ask(glove, "https://beta.costofexile.com")
+    plain = ask({**glove, "req": None}, "https://costofexile.com")
+    assert live["strict"]["query"]["filters"]["req_filters"]["filters"]["lvl"]["max"] == 33
+    assert "req_filters" not in beta["strict"]["query"]["filters"] and not any(f.get("req") for f in beta["filters"])
+    assert beta["key"] == plain["key"] != live["key"] and beta["strict"] == plain["strict"]
+    # Upgrades keeps the cap everywhere: it is what the character can wear, not a price comparison
+    u = client.post("/v1/upgrades/query", json={"league": "Standard", "item": glove, "goal": "life", "gain": 0.1}, headers={"Origin": "https://beta.costofexile.com"}).json()
+    assert u["query"]["query"]["filters"]["req_filters"]["filters"]["lvl"]["max"] == 33

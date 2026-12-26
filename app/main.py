@@ -43,7 +43,7 @@ from .history import PriceHistory
 from .graveyard import Graveyard
 from .shares import ShareStore
 from . import preview
-from .stats import CATEGORIES, TIGHT_FROM, StatIndex, build_query
+from .stats import CATEGORIES, TIGHT_FROM, WIDEN_BELOW, WIDEN_MAX, StatIndex, build_query
 from .market import Market
 from . import upgrades
 
@@ -112,6 +112,9 @@ class PricesIn(BaseModel):
     total: Optional[int] = Field(default=None, ge=0, le=1_000_000)         # how many listings the search matched
     ceil: Optional[list[float]] = Field(default=None, max_length=40)       # the "as good as yours" search's prices
     ctotal: Optional[int] = Field(default=None, ge=0, le=1_000_000)
+    mode: Optional[str] = Field(default=None, pattern=r"^(strict|tight|loose|widest)$")   # which search decided the price
+    first: Optional[int] = Field(default=None, ge=0, le=1_000_000)         # how many the main search matched
+    trial: Optional[bool] = None                                           # a trial rule decided this price
 
 
 # --- per-visitor rate limit (in memory; one replica) -------------------------------------
@@ -206,6 +209,31 @@ def experiments(req: Request):
     return {"on": bool(trying(req)), "trials": S.EXPERIMENTS}
 
 
+RESULT_TRIALS = frozenset({"tight", "widen"})    # trials that change which search's result is used, not the search
+
+
+def answer(q: dict, base: str, league: str, tr: frozenset) -> dict:
+    """The key(s), trial settings and cached price for one built search.
+
+    key: the item's fingerprint, the same on every site. key_trial: where a testing site keeps a price that a trial
+    rule decided (the tighter or the wider search). A price from the plain main search is the same on every site
+    and is stored under `key` from wherever it was found. A testing site reads its trial price first; it falls back
+    to the shared one only when no trial rule would have changed it (the main search matched 8 to 299)."""
+    key = fingerprint(q["category"] or base, q["matched"])
+    out = {"key": key, "key_trial": None, "tight": q["tight"], "tight_from": TIGHT_FROM if q["tight"] else None,
+           "widen_below": None, "widen_max": None, "cached": prices.get(key, league)}
+    if tr & RESULT_TRIALS:
+        out["key_trial"] = kt = fingerprint(q["category"] or base, q["matched"] + [{"ids": ["try-result"], "value": None}])
+        if "widen" in tr:
+            out.update(widen_below=WIDEN_BELOW, widen_max=WIDEN_MAX)
+        shared = out["cached"]
+        low = WIDEN_BELOW if "widen" in tr else 0
+        high = TIGHT_FROM if q["tight"] else 10 ** 9
+        plain = shared and shared.get("total") is not None and low <= shared["total"] < high
+        out["cached"] = prices.get(kt, league) or (shared if plain else None)
+    return out
+
+
 # Learn from what players wear: off until the privacy page that describes it is live (COST_LEARN_WORN=1).
 LEARN_WORN = os.environ.get("COST_LEARN_WORN") == "1"
 
@@ -222,13 +250,13 @@ def query(body: QueryIn, req: Request):
     if not stats.by_kind:
         raise HTTPException(503, "Stat list not loaded yet.")
     q = build_query(body.item.model_dump(), stats, market=market, league=body.league, trying=trying(req))
-    key = fingerprint(q["category"] or body.item.base, q["matched"])
+    a = answer(q, body.item.base, body.league, trying(req))
     worn(body.league, q["category"], body.item)
-    return {"key": key, "matched": [m["line"] for m in q["matched"]], "unmatched": q["unmatched"],
+    return {**a, "matched": [m["line"] for m in q["matched"]], "unmatched": q["unmatched"],
             "category": q["category"], "filters": q["filters"],
-            "strict": q["strict"], "loose": q["loose"], "widest": q["widest"], "ceil": q["ceil"], "tight": q["tight"], "tight_from": TIGHT_FROM if q["tight"] else None,
+            "strict": q["strict"], "loose": q["loose"], "widest": q["widest"], "ceil": q["ceil"],
             "url": {"strict": trade_url(body.league, q["strict"]), "loose": trade_url(body.league, q["loose"])},
-            "cached": prices.get(key, body.league), "left": market.left(body.league, key)}
+            "left": market.left(body.league, a["key"])}
 
 
 @app.post("/v1/query/batch")
@@ -240,12 +268,12 @@ def query_batch(body: BatchIn, req: Request):
     out = []
     for it in body.items:
         q = build_query(it.model_dump(), stats, market=market, league=body.league, trying=trying(req))
-        key = fingerprint(q["category"] or it.base, q["matched"])
+        a = answer(q, it.base, body.league, trying(req))
         worn(body.league, q["category"], it)
-        out.append({"key": key, "matched": len(q["matched"]), "unmatched": q["unmatched"],
+        out.append({**a, "matched": len(q["matched"]), "unmatched": q["unmatched"],
                     "category": q["category"], "filters": q["filters"],
-                    "strict": q["strict"], "loose": q["loose"], "widest": q["widest"], "ceil": q["ceil"], "tight": q["tight"], "tight_from": TIGHT_FROM if q["tight"] else None, "url": trade_url(body.league, q["strict"]),
-                    "cached": prices.get(key, body.league), "left": market.left(body.league, key)})
+                    "strict": q["strict"], "loose": q["loose"], "widest": q["widest"], "ceil": q["ceil"], "url": trade_url(body.league, q["strict"]),
+                    "left": market.left(body.league, a["key"])})
     return {"items": out}
 
 
@@ -325,7 +353,9 @@ def get_price(key: str, league: str, req: Request, resp: Response):
 @app.post("/v1/prices", status_code=204)
 def add_price(body: PricesIn, req: Request):
     limit(req, 30, 60)
-    prices.add(body.key, body.league, PriceCache.who(client_ip(req), SALT), body.prices, body.total, body.ceil, body.ctotal)
+    # trial = a testing site sent it and a trial rule decided it (its page then sends key_trial as the key)
+    prices.add(body.key, body.league, PriceCache.who(client_ip(req), SALT), body.prices, body.total, body.ceil, body.ctotal,
+               mode=body.mode, first=body.first, trial=bool(body.trial))
     return Response(status_code=204)
 
 

@@ -238,18 +238,27 @@ def key_max(m: dict) -> float | int | None:
 
 # Search changes being tried out. A name listed here is switched on only for requests from the testing sites
 # (beta. and dev.costofexile.com, see main.py); costofexile.com keeps the proven search until the change is
-# promoted by deleting its `if "name" in trying` and its entry here. Prices found with a trial search are kept
-# under their own key, so they never reach players on the live site.
+# promoted by deleting its `if "name" in trying` and its entry here. A price is kept apart from the live ones
+# (under key_trial, see main.py) only when a trial decided it: an item the trial left alone is priced by the same
+# search as on the live site, and its price is shared with it.
 #   name -> what it changes (shown on /v1/experiments)
 EXPERIMENTS: dict[str, str] = {
     "tight": "When the main search matches hundreds of listings, price from a tighter one instead: every searched "
              "mod required, at 90% of its roll or better. In a deep market the main search (may miss one mod, 80% "
              "of each roll) matches thousands of items and the cheapest of thousands is always floor junk: 9 of 10 "
              "sampled listings asking 5 ex to 1.3 div were priced at 1 ex.",
+    "widen": "When the main search matches fewer than 8 listings, use the wider search if it finds 3 to 300. The "
+             "cheapest of three or four listings is one seller's hope: a jewel was priced 6 div from 3 listings and "
+             "1 div two hours later when a fourth appeared. The wider search contains the main one's listings, so "
+             "its cheapest is never dearer: an item is not priced above what a nearly-as-good one costs.",
+    "nolvl": "No level-requirement cap on low-level gear. Comparing a level-48 character's boots only with items "
+             "needing level 30 or lower left 0 to 5 comparables per item and prices that swing with each listing.",
 }
 TIGHT_ROLL = 0.9     # the tight search: each mod at 90% of its roll or better...
 TIGHT_FROM = 300     # ...used when the main search matched at least this many listings
 TIGHT_DPS = 0.93     # weapons: 93% of the physical DPS
+WIDEN_BELOW = 8      # trial "widen": the wider search is tried when the main one matched fewer than this...
+WIDEN_MAX = 300      # ...and used when it matched 3 to this many (more is a deep market of half-alike items)
 
 
 def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int = 6, market=None, league: str | None = None,
@@ -385,6 +394,8 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     # items that good can be worn that early. Below level 70, compare only with items a character of that level
     # can wear (the trade site's level requirement filter).
     req_max = item.get("req") if isinstance(item.get("req"), int) and 0 < item.get("req") < TWINK_BELOW else None
+    if "nolvl" in trying:     # trial (see EXPERIMENTS): the search, and so the price key, of the same item at any level
+        req_max = None
     if req_max:
         base["filters"]["req_filters"] = {"filters": {"lvl": {"max": req_max}}}
 
@@ -481,7 +492,5 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     if req_max:   # ... and the level cap (5-level steps), so twink prices aren't shared with endgame ones
         keyed.append({"ids": ["req"], "value": req_max // 5 * 5, "line": "req"})
         shown.insert(0, {"text": f"Level requirement {req_max} or lower", "min": None, "pseudo": False, "level": False, "req": True})
-    if trying:    # a trial search's prices stay apart from the live ones
-        keyed.append({"ids": ["try-" + "-".join(sorted(trying))], "value": None, "line": "trial"})
     return {"strict": strict, "loose": loose, "widest": widest, "ceil": ceil, "tight": tight, "matched": keyed, "unmatched": unmatched,
             "category": cat, "filters": shown}

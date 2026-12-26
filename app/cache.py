@@ -19,7 +19,15 @@ create table if not exists contrib (
   prices text not null, primary key (key, league, who)
 );
 create index if not exists contrib_at on contrib(at);
+-- One row per pricing result a helper reported, kept 30 days: the record the accuracy report is built from
+-- (how many listings a price rested on, which search decided it, how a price moves between runs). No "who".
+create table if not exists runs (
+  at real not null, league text not null, key text not null, mode text, total integer, first integer,
+  n integer not null, div real not null, wall integer not null, ceil real, trial integer not null default 0
+);
+create index if not exists runs_at on runs(at);
 """
+RUNS_DAYS = 30
 
 
 def cheap_end(prices: list[float]) -> float | None:
@@ -63,13 +71,18 @@ class PriceCache:
         return hashlib.sha256((salt + ip).encode()).hexdigest()[:16]
 
     def add(self, key: str, league: str, who: str, prices: list[float], total: int | None = None,
-            ceil: list[float] | None = None, ctotal: int | None = None) -> None:
+            ceil: list[float] | None = None, ctotal: int | None = None, mode: str | None = None,
+            first: int | None = None, trial: bool = False) -> None:
         """total = how many listings the search matched in all. ceil = asking prices of items at least as good
-        (the "as good as yours" search), ctotal = how many of those exist; None when that search wasn't run."""
+        (the "as good as yours" search), ctotal = how many of those exist; None when that search wasn't run.
+        mode = which search decided the price, first = how many the main search matched, trial = a trial rule
+        decided it: for the report only."""
         clean = sorted(p for p in prices if 0 < p < 100000)[:40]
         if not clean:
             return
         top = sorted(p for p in (ceil or []) if 0 < p < 100000)[:40]
+        self.db.execute("insert into runs (at, league, key, mode, total, first, n, div, wall, ceil, trial) values (?,?,?,?,?,?,?,?,?,?,?)",
+                        (time.time(), league, key, mode, total, first, len(clean), cheap_end(clean), wall(clean), cheap_end(top), int(trial)))
         self.db.execute("insert or replace into contrib (key, league, who, at, prices, total, ceil, ctotal) values (?,?,?,?,?,?,?,?)",
                         (key, league, who, time.time(), ",".join(f"{p:.4f}" for p in clean), total,
                          ",".join(f"{p:.4f}" for p in top) if ceil is not None else None, ctotal))
@@ -96,6 +109,7 @@ class PriceCache:
         return out
 
     def prune(self) -> int:
+        self.db.execute("delete from runs where at<?", (time.time() - RUNS_DAYS * 86400,))
         cur = self.db.execute("delete from contrib where at<?", (time.time() - self.ttl,))
         self.db.commit()
         return cur.rowcount
