@@ -18,6 +18,7 @@ and stops on the first refusal):
   .venv/bin/python scripts/backtest.py --per 3                    # 8 slots x 3 listings, about 10 minutes
   .venv/bin/python scripts/backtest.py --cats armour.boots --per 6
   .venv/bin/python scripts/backtest.py --replay backtest/<file>.jsonl   # same listings again, after a change
+  .venv/bin/python scripts/backtest.py --replay backtest/<file>.jsonl --trial   # ...with the changes on trial (as beta gets them)
 Results: backtest/<utc time>-<league>.jsonl, one line per listing, plus a summary on screen.
 --feed also sends every listing seen to /v1/market (base, mods, price; no seller), which is what the price
 learning runs on.
@@ -159,9 +160,12 @@ def feed_market(base: str, body: dict) -> None:
         FEED["errors"].append(f"{type(e).__name__}: {e}"[:160])
 
 
+ORIGIN = "https://costofexile.com"     # --trial sends beta's, so our API answers with the search changes on trial
+
+
 def api(base: str, path: str, body: dict) -> dict:
     req = urllib.request.Request(base + path, data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json", "Origin": "https://costofexile.com"})
+                                 headers={"Content-Type": "application/json", "Origin": ORIGIN})
     return json.loads(urllib.request.urlopen(req, timeout=30).read())
 
 
@@ -210,6 +214,12 @@ def price_one(trade: Trade, base: str, league: str, x: dict, rates: dict, feed: 
     row.update(cat=q.get("category"), key=q["key"], unmatched=q.get("unmatched") or [],
                filters=[f["text"] + (" (not searched)" if f.get("skip") else "") for f in q.get("filters") or []])
     mode, s = "strict", trade.search(q["strict"])
+    row["strict_total"] = s.get("total", 0)
+    if q.get("tight") and s.get("total", 0) >= (q.get("tight_from") or 10 ** 9):     # as the helper does (1.0.4+)
+        t = trade.search(q["tight"])
+        row["tight_total"] = t.get("total", 0)
+        if t.get("total", 0) >= 3:
+            mode, s = "tight", t
     if s.get("total", 0) < 3 and q.get("loose") and q["loose"] != q["strict"]:
         mode, s = "loose", trade.search(q["loose"])
     if s.get("total", 0) < 3 and q.get("widest"):
@@ -240,7 +250,7 @@ def summary(rows: list[dict]) -> str:
         out.append(f"far below (under 20% of the ask):     {len(lo)} of {len(priced)} = {100 * len(lo) / len(priced):.0f}%")
         out.append(f"within 0.33x-1.5x of the ask:         {sum(1 for r in priced if 0.33 <= r['ratio'] <= 1.5)} of {len(priced)}")
         out.append(f"median ratio (our price / ask): {statistics.median(r['ratio'] for r in priced):.2f}")
-        out.append("search used: " + ", ".join(f"{m} {sum(1 for r in priced if r['mode'] == m)}" for m in ("strict", "loose", "widest")))
+        out.append("search used: " + ", ".join(f"{m} {sum(1 for r in priced if r['mode'] == m)}" for m in ("strict", "tight", "loose", "widest")))
     by = {}
     for r in done:
         by.setdefault(r.get("cat") or "?", []).append(r)
@@ -262,9 +272,13 @@ def main() -> None:
     ap.add_argument("--api", default="https://api.costofexile.com")
     ap.add_argument("--budget", type=int, default=80, help="most searches to run")
     ap.add_argument("--feed", action="store_true", help="send the listings seen to /v1/market")
+    ap.add_argument("--trial", action="store_true", help="ask our API as beta.costofexile.com does: with the search changes on trial")
     ap.add_argument("--replay", help="a results file: price the same listings again (skips sampling)")
     ap.add_argument("--out", default="backtest")
     a = ap.parse_args()
+    global ORIGIN
+    if a.trial:
+        ORIGIN = "https://beta.costofexile.com"
     snap = json.loads(urllib.request.urlopen(urllib.request.Request(
         f"https://costofexile.com/data/{SNAP.get(a.league, re.sub(r'[^a-z0-9]+', '-', a.league.lower()))}.json", headers={"User-Agent": "costofexile-backtest"}), timeout=30).read())
     rates = snap["rates"]

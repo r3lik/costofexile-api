@@ -241,7 +241,15 @@ def key_max(m: dict) -> float | int | None:
 # promoted by deleting its `if "name" in trying` and its entry here. Prices found with a trial search are kept
 # under their own key, so they never reach players on the live site.
 #   name -> what it changes (shown on /v1/experiments)
-EXPERIMENTS: dict[str, str] = {}
+EXPERIMENTS: dict[str, str] = {
+    "tight": "When the main search matches hundreds of listings, price from a tighter one instead: every searched "
+             "mod required, at 90% of its roll or better. In a deep market the main search (may miss one mod, 80% "
+             "of each roll) matches thousands of items and the cheapest of thousands is always floor junk: 9 of 10 "
+             "sampled listings asking 5 ex to 1.3 div were priced at 1 ex.",
+}
+TIGHT_ROLL = 0.9     # the tight search: each mod at 90% of its roll or better...
+TIGHT_FROM = 300     # ...used when the main search matched at least this many listings
+TIGHT_DPS = 0.93     # weapons: 93% of the physical DPS
 
 
 def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int = 6, market=None, league: str | None = None,
@@ -401,6 +409,22 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     if pdps:
         cfilt["equipment_filters"] = {"filters": {"pdps": {"min": math.floor(pdps)}}}
     ceil = {"query": {**base, "filters": cfilt, "stats": cstats}, "sort": {"price": "asc"}} if picked or pdps else None
+    # Trial "tight" (see EXPERIMENTS): between the main search and "as good as yours". Key mods keep their cap.
+    tight = None
+    if "tight" in trying and (picked or pdps):
+        def tval(m):
+            if not m["value"]:
+                return {}
+            v = {"min": min_value(m, TIGHT_ROLL)}
+            if m in need and key_max(m) is not None:
+                v["max"] = key_max(m)
+            return {"value": v}
+        tstats = [{"type": "and", "filters": [{"id": m["ids"][0], **tval(m), "disabled": False}]} if len(m["ids"]) == 1
+                  else {"type": "count", "value": {"min": 1}, "filters": [{"id": i, **tval(m), "disabled": False} for i in m["ids"]]} for m in picked]
+        tfilt = {**base["filters"]}
+        if pdps:
+            tfilt["equipment_filters"] = {"filters": {"pdps": {"min": math.floor(pdps * TIGHT_DPS)}}}
+        tight = {"query": {**base, "filters": tfilt, "stats": tstats}, "sort": {"price": "asc"}}
     # Wider search when the main one finds fewer than 3: the two strongest mods ("anchors", e.g. life and total
     # resistance on armour) are required and any one of the rest. "About half of the mods" let 748 helmets with
     # two evasion rolls and mana match a 91% res / 120 life helmet, all priced at 1c. Weapons: 75% of the DPS.
@@ -459,5 +483,5 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
         shown.insert(0, {"text": f"Level requirement {req_max} or lower", "min": None, "pseudo": False, "level": False, "req": True})
     if trying:    # a trial search's prices stay apart from the live ones
         keyed.append({"ids": ["try-" + "-".join(sorted(trying))], "value": None, "line": "trial"})
-    return {"strict": strict, "loose": loose, "widest": widest, "ceil": ceil, "matched": keyed, "unmatched": unmatched,
+    return {"strict": strict, "loose": loose, "widest": widest, "ceil": ceil, "tight": tight, "matched": keyed, "unmatched": unmatched,
             "category": cat, "filters": shown}

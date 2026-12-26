@@ -702,6 +702,7 @@ def test_trial_search_changes_only_reach_the_testing_sites(client, monkeypatch):
     import app.main as main, app.stats as S
     ask = lambda origin: client.post("/v1/query", json={"league": "Standard", "item": HOOD}, headers={"Origin": origin} if origin else {}).json()
     live = ask("https://costofexile.com")
+    monkeypatch.setattr(S, "EXPERIMENTS", {})
     assert ask("https://beta.costofexile.com")["key"] == live["key"]            # nothing on trial: same search, same key
     assert client.get("/v1/experiments", headers={"Origin": "https://beta.costofexile.com"}).json() == {"on": False, "trials": {}}
     monkeypatch.setitem(S.EXPERIMENTS, "wider-life", "example trial")
@@ -710,3 +711,26 @@ def test_trial_search_changes_only_reach_the_testing_sites(client, monkeypatch):
         assert ask(origin)["key"] != live["key"], origin
     assert ask("https://beta.costofexile.com.evil.example")["key"] == live["key"]
     assert client.get("/v1/experiments", headers={"Origin": "https://beta.costofexile.com"}).json()["on"] is True
+
+
+def test_tight_search_is_a_trial_for_deep_markets(client):
+    """Every searched mod required at 90% of its roll: offered only to the testing sites, with the listing count
+    from which to use it. costofexile.com doesn't get it."""
+    ask = lambda origin, item=HOOD: client.post("/v1/query", json={"league": "Standard", "item": item}, headers={"Origin": origin}).json()
+    live, beta = ask("https://costofexile.com"), ask("https://beta.costofexile.com")
+    assert live["tight"] is None and live["tight_from"] is None
+    assert beta["tight_from"] == 300 and beta["strict"] == live["strict"] and beta["key"] != live["key"]
+    groups = beta["tight"]["query"]["stats"]
+    assert all(g["type"] == "and" or g["value"]["min"] == 1 for g in groups)            # nothing may be missed
+    mins = {f["id"]: f["value"]["min"] for g in groups for f in g["filters"]}
+    assert mins["pseudo.pseudo_total_life"] == 108 and mins["pseudo.pseudo_total_elemental_resistance"] == 67   # 90% of 120 and 75
+    assert beta["tight"]["query"]["filters"]["equipment_filters"] == beta["strict"]["query"]["filters"]["equipment_filters"]   # same armour type
+    # a key mod keeps its tier cap; a weapon asks for 93% of its DPS
+    boots = ask("https://beta.costofexile.com", {"base": "Drakeskin Boots", "rarity": "rare", "mods": ["25% increased Movement Speed", "+80 to maximum Life", "+30% to Fire Resistance"]})
+    ms = next(f["value"] for g in boots["tight"]["query"]["stats"] for f in g["filters"] if f["value"].get("max"))
+    assert ms == {"min": 25, "max": 28}
+    xbow = ask("https://beta.costofexile.com", {**CROSSBOW, "quality": 20})
+    p = lambda q: q["query"]["filters"]["equipment_filters"]["filters"]["pdps"]["min"]
+    assert p(xbow["strict"]) < p(xbow["tight"]) < p(xbow["ceil"])
+    batch = client.post("/v1/query/batch", json={"league": "Standard", "items": [HOOD]}, headers={"Origin": "https://beta.costofexile.com"}).json()["items"][0]
+    assert batch["tight"] and batch["tight_from"] == 300

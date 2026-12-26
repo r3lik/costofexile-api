@@ -42,7 +42,7 @@ from .history import PriceHistory
 from .graveyard import Graveyard
 from .shares import ShareStore
 from . import preview
-from .stats import CATEGORIES, StatIndex, build_query
+from .stats import CATEGORIES, TIGHT_FROM, StatIndex, build_query
 from .market import Market
 from . import upgrades
 
@@ -201,7 +201,7 @@ def query(body: QueryIn, req: Request):
     worn(body.league, q["category"], body.item)
     return {"key": key, "matched": [m["line"] for m in q["matched"]], "unmatched": q["unmatched"],
             "category": q["category"], "filters": q["filters"],
-            "strict": q["strict"], "loose": q["loose"], "widest": q["widest"], "ceil": q["ceil"],
+            "strict": q["strict"], "loose": q["loose"], "widest": q["widest"], "ceil": q["ceil"], "tight": q["tight"], "tight_from": TIGHT_FROM if q["tight"] else None,
             "url": {"strict": trade_url(body.league, q["strict"]), "loose": trade_url(body.league, q["loose"])},
             "cached": prices.get(key, body.league), "left": market.left(body.league, key)}
 
@@ -219,7 +219,7 @@ def query_batch(body: BatchIn, req: Request):
         worn(body.league, q["category"], it)
         out.append({"key": key, "matched": len(q["matched"]), "unmatched": q["unmatched"],
                     "category": q["category"], "filters": q["filters"],
-                    "strict": q["strict"], "loose": q["loose"], "widest": q["widest"], "ceil": q["ceil"], "url": trade_url(body.league, q["strict"]),
+                    "strict": q["strict"], "loose": q["loose"], "widest": q["widest"], "ceil": q["ceil"], "tight": q["tight"], "tight_from": TIGHT_FROM if q["tight"] else None, "url": trade_url(body.league, q["strict"]),
                     "cached": prices.get(key, body.league), "left": market.left(body.league, key)})
     return {"items": out}
 
