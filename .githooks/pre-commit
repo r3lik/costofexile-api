@@ -1,4 +1,4 @@
 #!/bin/bash
-# this machine's own hooks (set with `git config --global core.hooksPath`), if any, still run
-G="$(git config --global core.hooksPath 2>/dev/null || true)"; G="${G/#\~/$HOME}"
+# this machine's own hooks still run: `git config hooks.chain <dir>` (else the global core.hooksPath, if any)
+G="$(git config hooks.chain 2>/dev/null || git config --global core.hooksPath 2>/dev/null || true)"; G="${G/#\~/$HOME}"
 if [ -n "$G" ] && [ -x "$G/pre-commit" ]; then exec "$G/pre-commit" "$@"; fi
