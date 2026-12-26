@@ -161,6 +161,7 @@ def feed_market(base: str, body: dict) -> None:
         FEED["errors"].append(f"{type(e).__name__}: {e} {detail}"[:420])
 
 
+KEEP_TIGHT = 30     # listings read from a tight search (--keep-tight); the helper reads 10
 ORIGIN = "https://costofexile.com"     # --trial sends beta's, so our API answers with the search changes on trial
 
 
@@ -216,6 +217,7 @@ def price_one(trade: Trade, base: str, league: str, x: dict, rates: dict, feed: 
                filters=[f["text"] + (" (not searched)" if f.get("skip") else "") for f in q.get("filters") or []])
     mode, s = "strict", trade.search(q["strict"])
     row["strict_total"] = s.get("total", 0)
+    main_search = s
     if q.get("tight") and s.get("total", 0) >= (q.get("tight_from") or 10 ** 9):     # as the helper does (1.0.4+)
         t = trade.search(q["tight"])
         row["tight_total"] = t.get("total", 0)
@@ -227,8 +229,19 @@ def price_one(trade: Trade, base: str, league: str, x: dict, rates: dict, feed: 
         w = trade.search(q["widest"])
         if w.get("total", 0) > s.get("total", 0):
             mode, s = "widest", w
-    ids = [i for i in (s.get("result") or []) if i != x["id"]][:10]
-    comps = [c for c in (compact(y, rates) for y in (trade.fetch(ids, s["id"]) if ids else [])) if c]
+    def read(res: dict, n: int) -> list[dict]:
+        ids = [i for i in (res.get("result") or []) if i != x["id"]][:n]
+        got = [y for i in range(0, len(ids), 10) for y in trade.fetch(ids[i:i + 10], res["id"])]
+        return [c for c in (compact(y, rates) for y in got) if c]
+    # The helper reads the 10 cheapest. For the tight search, read up to KEEP_TIGHT and price both ways, and price
+    # the main search's 10 too, so one run compares all three on the same listing.
+    comps = read(s, KEEP_TIGHT if mode == "tight" else 10)
+    if mode == "tight":
+        deep = sorted(c["div"] for c in comps)
+        row.update(read_n=len(deep), est_deep=round(cheap_end(deep), 4) if deep else None, wall_deep=wall(deep) if deep else 0)
+        was = sorted(c["div"] for c in read(main_search, 10))
+        row["est_main"] = round(cheap_end(was), 4) if was else None
+        comps = comps[:10]
     prices = sorted(c["div"] for c in comps)
     est = cheap_end(prices) if prices else None
     row.update(mode=mode, total=s.get("total", 0), self_in=x["id"] in (s.get("result") or [])[:11], comps=[round(p, 4) for p in prices],
@@ -252,6 +265,15 @@ def summary(rows: list[dict]) -> str:
         out.append(f"within 0.33x-1.5x of the ask:         {sum(1 for r in priced if 0.33 <= r['ratio'] <= 1.5)} of {len(priced)}")
         out.append(f"median ratio (our price / ask): {statistics.median(r['ratio'] for r in priced):.2f}")
         out.append("search used: " + ", ".join(f"{m} {sum(1 for r in priced if r['mode'] == m)}" for m in ("strict", "tight", "loose", "widest")))
+    tight = [r for r in priced if r["mode"] == "tight" and r.get("est_main") and r.get("est_deep")]
+    if tight:      # the same listings priced three ways
+        col = lambda k: [r[k] / r["ask"] for r in tight]
+        line = lambda name, v: f"  {name:34} median ratio {statistics.median(v):.2f} · under 20% of ask {sum(1 for x in v if x < 0.2)} · within 0.33x-1.5x {sum(1 for x in v if 0.33 <= x <= 1.5)} · over 2x {sum(1 for x in v if x > 2)}"
+        out.append(f"the {len(tight)} listings that got the tight search, priced three ways:")
+        out.append(line("main search, 10 read", col("est_main")))
+        out.append(line("tight search, 10 read (helper now)", col("est")))
+        out.append(line(f"tight search, up to {KEEP_TIGHT} read", col("est_deep")))
+        out.append(f"  reading more changed the price on {sum(1 for r in tight if r['est_deep'] != r['est'])} of {len(tight)}")
     by = {}
     for r in done:
         by.setdefault(r.get("cat") or "?", []).append(r)
@@ -274,10 +296,12 @@ def main() -> None:
     ap.add_argument("--budget", type=int, default=80, help="most searches to run")
     ap.add_argument("--feed", action="store_true", help="send the listings seen to /v1/market")
     ap.add_argument("--trial", action="store_true", help="ask our API as beta.costofexile.com does: with the search changes on trial")
+    ap.add_argument("--keep-tight", type=int, default=30, help="listings to read from a tight search, to compare with the helper's 10")
     ap.add_argument("--replay", help="a results file: price the same listings again (skips sampling)")
     ap.add_argument("--out", default="backtest")
     a = ap.parse_args()
-    global ORIGIN
+    global ORIGIN, KEEP_TIGHT
+    KEEP_TIGHT = a.keep_tight
     if a.trial:
         ORIGIN = "https://beta.costofexile.com"
     snap = json.loads(urllib.request.urlopen(urllib.request.Request(
