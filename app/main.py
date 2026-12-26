@@ -248,7 +248,7 @@ def preview_link(name: str, req: Request):
         return RedirectResponse(f"{preview.SITE}/character.html#s={sid}", status_code=302)
     if not png:
         return HTMLResponse(preview.page(sid, p, PREVIEW_BASE), headers={"Cache-Control": "public, max-age=3600"})
-    f = CARDS / f"{sid}.png"
+    f = CARDS / f"{sid}-v{preview.CARD_V}.png"
     if not f.exists():   # a shared character never changes, so each card is drawn once
         CARDS.mkdir(parents=True, exist_ok=True)
         tmp = f.with_suffix(".tmp")

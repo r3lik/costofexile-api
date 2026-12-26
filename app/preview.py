@@ -23,6 +23,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 ASSETS = Path(__file__).parent / "assets"
 SITE = "https://costofexile.com"
 W, H = 1200, 630
+CARD_V = 2   # bump when the card layout changes: new image URL (preview caches refetch) and new cache file
 INK, INK2, INK3 = (236, 235, 240), (169, 168, 182), (111, 110, 124)
 HC, SC = (226, 74, 82), (88, 196, 132)
 
@@ -44,8 +45,11 @@ def _clip(s, n: int) -> str:
 def summary(p: dict) -> dict:
     c = p["char"]
     league = _clip(p.get("league") or c.get("league") or "", 40)
-    bits = [f"Lv {int(c['level'])}" if str(c.get("level") or "").isdigit() else "",
-            _clip(c.get("asc") if c.get("asc") not in (None, "", "—") else c.get("cls"), 24)]
+    level = int(c["level"]) if str(c.get("level") or "").isdigit() else None
+    asc = c.get("asc") if c.get("asc") not in (None, "", "—") else None
+    cls = _clip(asc or c.get("cls") or "", 24)                  # the ascendancy when there is one, else the class
+    base_cls = _clip(c.get("cls") or "", 24) if asc and c.get("cls") and c.get("cls") != asc else ""
+    bits = [f"Level {level}" if level else "", cls + (f" ({base_cls})" if base_cls else "")]
     total = p.get("total")
     value = None
     if isinstance(total, (int, float)) and total >= 0:
@@ -54,13 +58,16 @@ def summary(p: dict) -> dict:
     if isinstance(p.get("at"), (int, float)):
         when = datetime.fromtimestamp(p["at"] / 1000, timezone.utc).strftime("%-d %b %Y")
     return {"name": _clip(c.get("name") or "A character", 28), "meta": " · ".join(b for b in bits if b),
+            "level": level, "cls": cls, "base_cls": base_cls,
             "league": league, "hc": league.startswith("HC "), "value": value, "when": when,
             "items": len(c.get("items") or []), "died": bool(p.get("died") or c.get("diedInHC"))}
 
 
 def page(sid: str, p: dict, base: str) -> str:
     s = summary(p)
-    title = f"{s['name']}: {s['value']} of gear" if s["value"] else f"{s['name']} on CostofExile"
+    who = " ".join(x for x in [f"Lv {s['level']}" if s["level"] else "", s["cls"]] if x)
+    title = f"{s['name']}, {who}" if who else s["name"]
+    title += f": {s['value']} of gear" if s["value"] else " on CostofExile"
     desc = " · ".join(x for x in [s["meta"], s["league"], f"{s['items']} items priced at market value"] if x)
     if s["died"]:
         desc = "☠ Died in Hardcore · " + desc
@@ -74,7 +81,7 @@ def page(sid: str, p: dict, base: str) -> str:
 <meta property="og:title" content="{e(title)}">
 <meta property="og:description" content="{e(desc)}">
 <meta property="og:url" content="{e(base)}/{sid}">
-<meta property="og:image" content="{e(base)}/{sid}.png">
+<meta property="og:image" content="{e(base)}/{sid}.png?v={CARD_V}">
 <meta property="og:image:width" content="{W}"><meta property="og:image:height" content="{H}">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="{'#e24a52' if s['hc'] else '#58c484'}">
@@ -120,12 +127,27 @@ def card(p: dict) -> bytes:
     x, max_w = 470, W - 470 - 70
     d.text((x, 70), "costofexile.com", font=_font("IBMPlexMono-Medium.ttf", 22), fill=INK3, spacing=4)
     y = 128
-    f_name = _fit(d, s["name"], "Cinzel.ttf", 76, 700, max_w)
+    f_name = _fit(d, s["name"], "Fontin-SmallCaps.ttf", 84, None, max_w)
     d.text((x, y), s["name"], font=f_name, fill=INK)
-    y += f_name.size + 22
-    if s["meta"]:
-        d.text((x, y), s["meta"], font=_font("CormorantGaramond.ttf", 36, 500), fill=INK2)
-        y += 56
+    y += f_name.size + 26
+    # build line: [LEVEL 74]  Witchhunter  Mercenary
+    if s["level"] or s["cls"]:
+        bx = x
+        if s["level"]:
+            f_l, f_n = _font("Fontin-SmallCaps.ttf", 26), _font("Fontin-SmallCaps.ttf", 44)
+            lw, nw = d.textlength("Level", font=f_l), d.textlength(str(s["level"]), font=f_n)
+            box = (bx, y - 4, bx + lw + nw + 44, y + 54)
+            d.rectangle(box, fill=tuple(int(c * 0.16) for c in acc), outline=tuple(int(c * 0.7) for c in acc), width=2)
+            d.text((bx + 16, y + 17), "Level", font=f_l, fill=INK2)
+            d.text((bx + 28 + lw, y + 2), str(s["level"]), font=f_n, fill=acc)
+            bx = box[2] + 22
+        if s["cls"]:
+            f_c = _fit(d, s["cls"], "Fontin-SmallCaps.ttf", 48, None, x + max_w - bx)
+            d.text((bx, y + 2), s["cls"], font=f_c, fill=INK)
+            bx += d.textlength(s["cls"], font=f_c) + 16
+            if s["base_cls"] and bx + d.textlength(s["base_cls"], font=_font("Fontin-SmallCaps.ttf", 30)) < x + max_w:
+                d.text((bx, y + 17), s["base_cls"], font=_font("Fontin-SmallCaps.ttf", 30), fill=INK3)
+        y += 72
     if s["value"]:
         d.text((x, y + 18), "GEAR VALUE", font=_font("IBMPlexMono-Medium.ttf", 20), fill=INK3)
         f_val = _fit(d, s["value"], "IBMPlexMono-Medium.ttf", 92, None, max_w)
