@@ -1,0 +1,13 @@
+#!/bin/bash
+# Runs the tests before anything is pushed; a failing test blocks the push. (pytest)
+# Turn on once per clone:  git config core.hooksPath .githooks      Skip in an emergency:  git push --no-verify
+set -euo pipefail
+# this machine's own hooks (set with `git config --global core.hooksPath`), if any, still run
+G="$(git config --global core.hooksPath 2>/dev/null || true)"; G="${G/#\~/$HOME}"
+INPUT="$(cat)"
+if [ -n "$G" ] && [ -x "$G/pre-push" ]; then "$G/pre-push" "$@" <<< "$INPUT"; fi
+cd "$(git rev-parse --show-toplevel)"
+export PATH="/opt/homebrew/bin:$PATH"
+echo "pre-push: tests" >&2
+PY=.venv/bin/python; [ -x "$PY" ] || PY=python3
+env -u PYTHONPATH "$PY" -m pytest -q tests >/dev/null 2>&1 || { env -u PYTHONPATH "$PY" -m pytest -q tests 2>&1 | tail -40 >&2; echo "pre-push: tests failed; push blocked" >&2; exit 1; }
