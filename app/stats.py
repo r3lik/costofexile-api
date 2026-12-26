@@ -21,6 +21,37 @@ NUM = re.compile(r"[+-]?\d+(?:\.\d+)?")
 LEVEL_RE = re.compile(r"(?i)\bto level of\b")
 KIND = {"Fractured: ": "fractured", "Desecrated: ": "desecrated"}
 
+# Base type -> trade category ("Bombard Crossbow" -> "weapon.crossbow"), from RePoE's item classes. Searching the
+# category instead of the exact base finds far more comparable rares: the mods drive a rare's price, not the base.
+CATEGORIES: dict[str, str] = json.loads((Path(__file__).parent / "assets" / "categories.json").read_text())
+
+# Mods that the trade site sums into "pseudo" totals. Searching the total (e.g. 70% elemental resistance in any
+# split) matches what players care about and finds listings whose resistances are split differently.
+F, C, L, X = "fire", "cold", "lightning", "chaos"
+PSEUDO_PARTS = {
+    "#% to Fire Resistance": [F], "#% to Cold Resistance": [C], "#% to Lightning Resistance": [L],
+    "#% to all Elemental Resistances": [F, C, L],
+    "#% to Fire and Cold Resistances": [F, C], "#% to Fire and Lightning Resistances": [F, L],
+    "#% to Cold and Lightning Resistances": [C, L],
+    "#% to Chaos Resistance": [X], "#% to Fire and Chaos Resistances": [F, X],
+    "#% to Cold and Chaos Resistances": [C, X], "#% to Lightning and Chaos Resistances": [L, X],
+    "# to maximum Life": ["life"], "# to maximum Mana": ["mana"],
+    "# to Strength": ["str"], "# to Dexterity": ["dex"], "# to Intelligence": ["int"],
+    "# to all Attributes": ["str", "dex", "int"], "# to Strength and Dexterity": ["str", "dex"],
+    "# to Strength and Intelligence": ["str", "int"], "# to Dexterity and Intelligence": ["dex", "int"],
+}
+# total -> (trade pseudo id, text shown to the player)
+PSEUDO = {
+    "ele": ("pseudo.pseudo_total_elemental_resistance", "#% total Elemental Resistance"),
+    X: ("pseudo.pseudo_total_chaos_resistance", "#% total Chaos Resistance"),
+    "life": ("pseudo.pseudo_total_life", "# total maximum Life"),
+    "mana": ("pseudo.pseudo_total_mana", "# total maximum Mana"),
+    "str": ("pseudo.pseudo_total_strength", "# total Strength"),
+    "dex": ("pseudo.pseudo_total_dexterity", "# total Dexterity"),
+    "int": ("pseudo.pseudo_total_intelligence", "# total Intelligence"),
+    "all": ("pseudo.pseudo_total_all_attributes", "# total to all Attributes"),
+}
+
 
 def template(line: str) -> tuple[str, list[float]]:
     """'+109 to Accuracy Rating' -> ('# to Accuracy Rating', [109.0])"""
@@ -101,27 +132,64 @@ def min_value(m: dict, roll: float) -> float | int:
 
 
 def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int = 6) -> dict:
-    """Search for items like this one: same base, its best mods at >= 80% of its rolls.
+    """Search for items like this one: same item category, its best mods at >= 80% of its rolls.
 
-    Returns a strict query (all mods required) and a loose one (all but two), because a perfect
-    match often has zero listings. The caller tries strict first and falls back to loose.
+    Resistances, life, mana and attributes are searched as the trade site's pseudo totals (all sources summed),
+    the rest as their own stat. Returns a main query (all but one filter when there are 4+) and a loose one (all
+    but two), because a perfect match often has zero listings. The caller tries main first, then loose.
     """
     matched, unmatched = [], []
     for line in item.get("mods", []):
         m = index.match(line)
         (matched if m else unmatched).append(m or line)
-    picked = matched[:max_mods]
+    totals: dict[str, float] = {}
+    attrs: dict[str, float] = {}           # strength/dexterity/intelligence from their own (or two-attribute) mods
+    every = 0.0                            # "+# to all Attributes"
+    rest = []
+    for m in matched:
+        text = template(m["line"])[0]
+        parts = PSEUDO_PARTS.get(text)
+        if not (parts and m["value"]):
+            rest.append(m)
+        elif text == "# to all Attributes":
+            every += m["value"]
+        else:
+            for part in parts:
+                if part in ("str", "dex", "int"):
+                    attrs[part] = attrs.get(part, 0) + m["value"]
+                else:
+                    key = "ele" if part in (F, C, L) else part
+                    totals[key] = totals.get(key, 0) + m["value"]
+    # all-attributes counts toward each attribute the item already has; on its own it's searched as itself
+    for a, v in attrs.items():
+        totals[a] = v + every
+    if every and not attrs:
+        totals["all"] = every
+
+    def pm(k: str, v: float) -> dict:
+        n = int(v) if float(v).is_integer() else round(v, 2)
+        return {"line": "+" + PSEUDO[k][1].replace("#", str(n), 1), "ids": [PSEUDO[k][0]], "value": v, "nums": [v],
+                "kind": "pseudo"}
+    # most valuable first; the trade site query keeps up to max_mods filters
+    first = [pm(k, totals[k]) for k in ("ele", X, "life") if k in totals]
+    later = [pm(k, totals[k]) for k in ("mana", "str", "dex", "int", "all") if k in totals]
+    picked = (first + rest + later)[:max_mods]
     val = lambda m: {"value": {"min": min_value(m, roll)}} if m["value"] else {}
     # "disabled": False matches what the trade site itself writes into shared search links
     single = [{"id": m["ids"][0], **val(m), "disabled": False} for m in picked if len(m["ids"]) == 1]
     either = [{"type": "count", "value": {"min": 1}, "filters": [{"id": i, **val(m), "disabled": False} for i in m["ids"]]}
               for m in picked if len(m["ids"]) > 1]
+    cat = CATEGORIES.get(item["base"])
+    tf = {"rarity": {"option": "nonunique"}}
+    if cat:
+        tf["category"] = {"option": cat}
     base = {
         "status": {"option": "available"},  # instant buyout AND in-person (whisper) listings, as the player asked
-        "type": item["base"],
-        "filters": {"type_filters": {"filters": {"rarity": {"option": "nonunique"}}}},
+        "filters": {"type_filters": {"filters": tf}},
     }
-    # Main search: with 4+ mods, any listing that has all but one of them (rare items with every mod at 80%+ of
+    if not cat:                              # unknown base (e.g. a new league's): fall back to the exact base type
+        base["type"] = item["base"]
+    # Main search: with 4+ filters, any listing that has all but one of them (rare items with every mod at 80%+ of
     # yours are rare too, and the trade site limits how many searches a player may run, so one good search beats
     # a strict one that finds nothing plus a fallback).
     main = ({"type": "count", "value": {"min": len(single) - 1}, "filters": single} if len(single) >= 4
@@ -129,4 +197,8 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     strict = {"query": {**base, "stats": [main, *either]}, "sort": {"price": "asc"}}
     need = max(1, len(single) - 2)
     loose = {"query": {**base, "stats": [{"type": "count", "value": {"min": need}, "filters": single}]}, "sort": {"price": "asc"}}
-    return {"strict": strict, "loose": loose, "matched": picked, "unmatched": unmatched}
+    # what the item page lists under "Trade search"
+    shown = [{"text": m["line"], "min": min_value(m, roll) if m["value"] else None, "pseudo": m.get("kind") == "pseudo",
+              "level": bool(LEVEL_RE.search(m["line"]))} for m in picked]
+    return {"strict": strict, "loose": loose, "matched": picked, "unmatched": unmatched,
+            "category": cat, "filters": shown}

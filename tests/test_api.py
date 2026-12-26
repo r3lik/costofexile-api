@@ -165,3 +165,31 @@ def test_link_preview_page_and_card(client):
 
 def test_preview_answers_head(client):
     assert client.head("/c/zzzzzzzz", follow_redirects=False).status_code == 302
+
+
+def test_category_and_pseudo_totals():
+    """Rares are searched by item category (not the exact base) and resistances/life/attributes as pseudo totals."""
+    from app.stats import StatIndex, build_query
+    ix = StatIndex(Path("/nonexistent"), "t")
+    ix._build({"result": [{"id": "explicit", "entries": [
+        {"id": "explicit.fire", "text": "#% to Fire Resistance", "type": "explicit"},
+        {"id": "explicit.cold", "text": "#% to Cold Resistance", "type": "explicit"},
+        {"id": "explicit.allres", "text": "#% to all Elemental Resistances", "type": "explicit"},
+        {"id": "explicit.life", "text": "# to maximum Life", "type": "explicit"},
+        {"id": "explicit.str", "text": "# to Strength", "type": "explicit"},
+        {"id": "explicit.allattr", "text": "# to all Attributes", "type": "explicit"},
+        {"id": "explicit.ms", "text": "#% increased Movement Speed", "type": "explicit"}]}]})
+    q = build_query({"base": "Bombard Crossbow", "mods": ["+31% to Fire Resistance", "+22% to Cold Resistance",
+        "+12% to all Elemental Resistances", "+84 to maximum Life", "+20 to Strength", "+9 to all Attributes",
+        "15% increased Movement Speed"]}, ix)
+    query = q["strict"]["query"]
+    assert "type" not in query
+    assert query["filters"]["type_filters"]["filters"]["category"] == {"option": "weapon.crossbow"}
+    f = {x["id"]: x["value"]["min"] for g in query["stats"] for x in g["filters"]}
+    assert f["pseudo.pseudo_total_elemental_resistance"] == 71    # 80% of 31 + 22 + 3x12 = 89
+    assert f["pseudo.pseudo_total_life"] == 67
+    assert f["pseudo.pseudo_total_strength"] == 23                 # 20 + 9 from all attributes
+    assert "explicit.fire" not in f and "explicit.ms" in f
+    # an unknown base falls back to the exact base type
+    q2 = build_query({"base": "Made Up Base", "mods": ["+84 to maximum Life"]}, ix)
+    assert q2["strict"]["query"]["type"] == "Made Up Base"

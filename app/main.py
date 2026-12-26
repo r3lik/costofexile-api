@@ -141,8 +141,9 @@ def query(body: QueryIn, req: Request):
     if not stats.by_kind:
         raise HTTPException(503, "Stat list not loaded yet.")
     q = build_query(body.item.model_dump(), stats)
-    key = fingerprint(body.item.base, q["matched"])
+    key = fingerprint(q["category"] or body.item.base, q["matched"])
     return {"key": key, "matched": [m["line"] for m in q["matched"]], "unmatched": q["unmatched"],
+            "category": q["category"], "filters": q["filters"],
             "strict": q["strict"], "loose": q["loose"],
             "url": {"strict": trade_url(body.league, q["strict"]), "loose": trade_url(body.league, q["loose"])},
             "cached": prices.get(key, body.league)}
@@ -157,8 +158,9 @@ def query_batch(body: BatchIn, req: Request):
     out = []
     for it in body.items:
         q = build_query(it.model_dump(), stats)
-        key = fingerprint(it.base, q["matched"])
+        key = fingerprint(q["category"] or it.base, q["matched"])
         out.append({"key": key, "matched": len(q["matched"]), "unmatched": q["unmatched"],
+                    "category": q["category"], "filters": q["filters"],
                     "strict": q["strict"], "loose": q["loose"], "url": trade_url(body.league, q["strict"]),
                     "cached": prices.get(key, body.league)})
     return {"items": out}
