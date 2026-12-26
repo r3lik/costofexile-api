@@ -10,6 +10,9 @@
   POST /v1/share/{id}/view       count a view (once a day per visitor)
   GET  /c/{id}, /c/{id}.png      link preview page + card image (served as s.costofexile.com/<id>)
   GET  /v1/history               daily uniques/currency prices for a league (value-over-time charts)
+  GET  /v1/graveyard             Hardcore characters their players listed as dead (public list)
+  POST /v1/graveyard             list a dead character (packed like a share) -> id + removal token
+  POST /v1/graveyard/{id}/remove take it off the list (needs the token)
 
 This server never logs in to GGG and never runs trade searches. It only reads the public, static
 stat list (once a day) and stores prices that users' browsers send it.
@@ -35,6 +38,7 @@ from pydantic import BaseModel, Field
 
 from .cache import PriceCache
 from .history import PriceHistory
+from .graveyard import Graveyard
 from .shares import ShareStore
 from . import preview
 from .stats import StatIndex, build_query
@@ -56,6 +60,7 @@ app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["GET", 
 stats = StatIndex(DATA / "stats.json", UA)
 prices = PriceCache(DATA / "prices.sqlite", ttl=int(float(os.environ.get("COST_TTL_H", "24")) * 3600))
 shares = ShareStore(DATA / "shares.sqlite")
+graveyard = Graveyard(DATA / "graveyard.sqlite")
 history = PriceHistory(DATA / "history.sqlite", os.environ.get("COST_SITE", "https://costofexile.com"), UA)
 
 
@@ -78,6 +83,15 @@ class BatchIn(BaseModel):
 
 class ShareIn(BaseModel):
     payload: str = Field(min_length=16, max_length=12000)
+
+
+class GraveIn(BaseModel):
+    payload: str = Field(min_length=16, max_length=12000)
+    token: Optional[str] = Field(default=None, max_length=64)
+
+
+class GraveOut(BaseModel):
+    token: str = Field(min_length=8, max_length=64)
 
 
 class PricesIn(BaseModel):
@@ -237,6 +251,43 @@ def price_history(league: str, keys: str = "", days: int = 120, req: Request = N
         raise HTTPException(400, "Bad request.")
     return Response(json.dumps(history.series(league, ks, max(1, min(days, 400))), separators=(",", ":")),
                     media_type="application/json", headers={"Cache-Control": "public, max-age=1800"})
+
+
+@app.get("/v1/graveyard")
+def graveyard_list(league: str, req: Request):
+    limit(req, 60, 60)
+    if not league.startswith("HC ") or len(league) > 60:
+        raise HTTPException(400, "The Graveyard is for Hardcore leagues.")
+    return Response(json.dumps(graveyard.list(league), separators=(",", ":")), media_type="application/json",
+                    headers={"Cache-Control": "public, max-age=60"})
+
+
+@app.post("/v1/graveyard")
+def graveyard_add(body: GraveIn, req: Request):
+    limit(req, 6, 3600)
+    try:
+        p = preview.decode(body.payload)
+    except Exception:
+        raise HTTPException(400, "That doesn't look like a CostofExile character.")
+    league = str(p.get("league") or "")
+    if not league.startswith("HC ") or len(league) > 60 or not (p.get("died") or p["char"].get("diedInHC")):
+        raise HTTPException(400, "Only Hardcore characters marked as dead can go in the Graveyard.")
+    try:
+        sid = shares.add(body.payload)
+        gid, token = graveyard.add(sid, p, league, history.latest(league), body.token)
+    except PermissionError:
+        raise HTTPException(409, "This character is already in the Graveyard.")
+    except ValueError:
+        raise HTTPException(400, "That doesn't look like a CostofExile character.")
+    return {"id": gid, "share": sid, "token": token}
+
+
+@app.post("/v1/graveyard/{gid}/remove", status_code=204)
+def graveyard_remove(gid: str, body: GraveOut, req: Request):
+    limit(req, 30, 3600)
+    if not graveyard.remove(gid, body.token):
+        raise HTTPException(404, "Not found, or not yours to remove.")
+    return Response(status_code=204)
 
 
 # --- link previews (s.costofexile.com/<id>; Traefik adds the /c prefix) -------------------------

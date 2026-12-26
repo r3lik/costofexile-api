@@ -217,3 +217,37 @@ def test_price_history_keeps_one_price_per_item_per_day(client):
     assert r["series"]["u:Rakiata's Flow|Leather Vest"] == {"2026-12-20": 2.5, "2026-12-21": 3.0}
     assert r["rates"]["2026-12-21"] == [110, 19] and r["days"] == ["2026-12-20", "2026-12-21"]
     assert client.get("/v1/history", params={"league": "x" * 61}).status_code == 400
+
+
+def _pack(p):
+    import base64, zlib
+    c = zlib.compressobj(9, zlib.DEFLATED, -15)
+    return base64.urlsafe_b64encode(c.compress(json.dumps(p).encode()) + c.flush()).decode().rstrip("=")
+
+
+def test_graveyard_add_list_remove(client):
+    import app.main as main
+    L = "HC Test League"
+    main.history.record({"league": L, "rates": {"exalted": 100, "chaos": 20},
+                         "uniques": [{"name": "Ingenuity", "baseType": "Topaz Ring", "primaryValue": 40.0}], "currency": []})
+    char = {"name": "Vexmora", "level": 88, "cls": "Mercenary", "asc": "Witchhunter", "league": L,
+            "items": [{"slot": "ring1", "rarity": "unique", "name": "Ingenuity", "base": "Topaz Ring"},
+                      {"slot": "helmet", "rarity": "rare", "name": "Doom Visor", "base": "Iron Cap"},
+                      {"slot": "boots", "rarity": "rare", "name": "Fake Boots", "base": "Leather Boots"}]}
+    p = {"v": 1, "char": char, "league": L, "total": 99999, "died": True, "played": 2400,
+         "px": [None, {"div": 2.5}, {"div": 1e9}], "rip": {"date": "2026-12-20", "cause": "Xesht", "epitaph": "one more map"}}
+    r = client.post("/v1/graveyard", json={"payload": _pack(p)})
+    assert r.status_code == 200, r.text
+    gid, tok = r.json()["id"], r.json()["token"]
+    g = client.get("/v1/graveyard", params={"league": L}).json()
+    e = g["entries"][0]
+    assert g["count"] == 1 and e["name"] == "Vexmora" and e["level"] == 88 and e["killer"] == "Xesht" and e["played"] == 2400
+    assert e["value"] == 40 + 2.5 + 500          # server prices: unique from history, rares capped, browser total ignored
+    assert e["items"][0][0] == "Fake Boots" and e["died"] == "2026-12-20"
+    assert client.post("/v1/graveyard", json={"payload": _pack(p)}).status_code == 409        # someone else re-adding
+    assert client.post(f"/v1/graveyard/{gid}/remove", json={"token": "x" * 20}).status_code == 404
+    assert client.post(f"/v1/graveyard/{gid}/remove", json={"token": tok}).status_code == 204
+    assert client.get("/v1/graveyard", params={"league": L}).json()["count"] == 0
+    alive = {**p, "died": False}
+    assert client.post("/v1/graveyard", json={"payload": _pack(alive)}).status_code == 400
+    assert client.get("/v1/graveyard", params={"league": "Test League"}).status_code == 400

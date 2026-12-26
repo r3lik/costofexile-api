@@ -74,6 +74,14 @@ class PriceHistory:
                 n = self.record(self._get(lg["file"]))
                 print(f"history: {lg['id']} {today()} {n} prices", flush=True)
 
+    def latest(self, league: str, max_age_days: int = 3):
+        """-> function(key) giving the newest stored price (at most max_age_days old), or None."""
+        since = (datetime.now(timezone.utc) - timedelta(days=max_age_days)).strftime("%Y-%m-%d")
+        with self.lock:
+            rows = self.db.execute("SELECT key, div FROM price WHERE league = ? AND day >= ? ORDER BY day", (league, since)).fetchall()
+        prices = dict(rows)   # ordered by day: the newest day wins
+        return prices.get
+
     # --- reading -------------------------------------------------------------------------------
     def series(self, league: str, keys: list[str], days: int) -> dict:
         since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
