@@ -23,14 +23,14 @@ create index if not exists contrib_at on contrib(at);
 
 
 def cheap_end(prices: list[float]) -> float | None:
-    """What the item sells for: the cheap end of comparable listings, not their middle. With one or two listings
-    that's the cheapest (the middle of 12 and 30 div is a price nobody asked); otherwise the median of the
-    cheapest half, at most five. Same rule as the site (assets/pricing.js)."""
+    """What the item sells for. Six or more listings: the cheap end (median of the cheapest half, at most five).
+    Fewer: too few to call a cheap end (one quiver search found 5c, 1, 12 and 30 div), so the median of all of
+    them; the site shows that with low confidence. Same rule as the site (assets/pricing.js)."""
     s = sorted(p for p in prices if p > 0)
     if not s:
         return None
-    if len(s) <= 2:
-        return s[0]
+    if len(s) < 6:
+        return statistics.median(s)
     return statistics.median(s[:min(5, -(-len(s) // 2))])
 
 
