@@ -583,6 +583,8 @@ def test_upgrades_count_implicits_but_never_rune_life_or_res(client):
 
 HOOD = {"base": "Woven Cap", "rarity": "rare", "quality": 20, "mods": ["Fractured: 37% increased Evasion Rating", "54% increased Evasion Rating",
         "+38% to Fire Resistance", "+37% to Lightning Resistance", "+120 to maximum Life"]}
+# the same mods on a ring: no armour type, so the armour trial ("defs") leaves it alone
+BAND = {**HOOD, "base": "Gold Ring"}
 
 
 def test_armour_mods_use_the_local_stat(client):
@@ -710,7 +712,7 @@ def test_trial_search_changes_only_reach_the_testing_sites(client, monkeypatch):
     """costofexile.com keeps the proven search; beta. and dev. get the changes being tried, with a second key for
     the prices a trial rule decides."""
     import app.main as main, app.stats as S
-    ask = lambda origin: client.post("/v1/query", json={"league": "Standard", "item": HOOD}, headers={"Origin": origin} if origin else {}).json()
+    ask = lambda origin: client.post("/v1/query", json={"league": "Standard", "item": BAND}, headers={"Origin": origin} if origin else {}).json()
     live = ask("https://costofexile.com")
     monkeypatch.setattr(S, "EXPERIMENTS", {})
     assert ask("https://beta.costofexile.com")["key"] == live["key"]            # nothing on trial: same search, same key
@@ -729,7 +731,7 @@ def test_trial_search_changes_only_reach_the_testing_sites(client, monkeypatch):
 def test_tight_search_is_a_trial_for_deep_markets(client):
     """Every searched mod required at 90% of its roll: offered only to the testing sites, with the listing count
     from which to use it. costofexile.com doesn't get it."""
-    ask = lambda origin, item=HOOD: client.post("/v1/query", json={"league": "Standard", "item": item}, headers={"Origin": origin}).json()
+    ask = lambda origin, item=BAND: client.post("/v1/query", json={"league": "Standard", "item": item}, headers={"Origin": origin}).json()
     live, beta = ask("https://costofexile.com"), ask("https://beta.costofexile.com")
     assert live["tight"] is None and live["tight_from"] is None
     assert beta["tight_from"] == 300 and beta["strict"] == live["strict"] and beta["key"] == live["key"] and beta["key_trial"]
@@ -737,7 +739,7 @@ def test_tight_search_is_a_trial_for_deep_markets(client):
     assert all(g["type"] == "and" or g["value"]["min"] == 1 for g in groups)            # nothing may be missed
     mins = {f["id"]: f["value"]["min"] for g in groups for f in g["filters"]}
     assert mins["pseudo.pseudo_total_life"] == 108 and mins["pseudo.pseudo_total_elemental_resistance"] == 67   # 90% of 120 and 75
-    assert beta["tight"]["query"]["filters"]["equipment_filters"] == beta["strict"]["query"]["filters"]["equipment_filters"]   # same armour type
+    assert beta["tight"]["query"]["filters"].get("equipment_filters") == beta["strict"]["query"]["filters"].get("equipment_filters")
     # a key mod keeps its tier cap; a weapon asks for 93% of its DPS
     boots = ask("https://beta.costofexile.com", {"base": "Drakeskin Boots", "rarity": "rare", "mods": ["25% increased Movement Speed", "+80 to maximum Life", "+30% to Fire Resistance"]})
     ms = next(f["value"] for g in boots["tight"]["query"]["stats"] for f in g["filters"] if f["value"].get("max"))
@@ -745,7 +747,7 @@ def test_tight_search_is_a_trial_for_deep_markets(client):
     xbow = ask("https://beta.costofexile.com", {**CROSSBOW, "quality": 20})
     p = lambda q: q["query"]["filters"]["equipment_filters"]["filters"]["pdps"]["min"]
     assert p(xbow["strict"]) < p(xbow["tight"]) < p(xbow["ceil"])
-    batch = client.post("/v1/query/batch", json={"league": "Standard", "items": [HOOD]}, headers={"Origin": "https://beta.costofexile.com"}).json()["items"][0]
+    batch = client.post("/v1/query/batch", json={"league": "Standard", "items": [BAND]}, headers={"Origin": "https://beta.costofexile.com"}).json()["items"][0]
     assert batch["tight"] and batch["tight_from"] == 300
 
 
@@ -771,7 +773,7 @@ def test_a_trial_price_stays_on_the_testing_sites_and_a_plain_one_is_shared(clie
     A testing site doesn't reuse a shared price that a trial rule would have changed."""
     import app.main as main
     B, Lv = {"Origin": "https://beta.costofexile.com"}, {"Origin": "https://costofexile.com"}
-    ask = lambda h: client.post("/v1/query", json={"league": "Standard", "item": HOOD}, headers=h).json()
+    ask = lambda h: client.post("/v1/query", json={"league": "Standard", "item": BAND}, headers=h).json()
     post = lambda h, **k: client.post("/v1/prices", json={"league": "Standard", **k}, headers=h)
     q = ask(B)
     assert ask(Lv)["widen_below"] is None
@@ -807,7 +809,7 @@ def test_jewels_match_every_mod_on_the_testing_sites(client):
     assert count(beta["strict"])["value"]["min"] == n                          # beta: every mod
     assert count(beta["loose"])["value"]["min"] == n - 1 and beta["widest"] is None
     assert beta["key"] != live["key"]
-    hood = ask("https://beta.costofexile.com", HOOD), ask("https://costofexile.com", HOOD)
+    hood = ask("https://beta.costofexile.com", BAND), ask("https://costofexile.com", BAND)
     assert hood[0]["strict"] == hood[1]["strict"]                              # other items: unchanged
 
 
@@ -830,7 +832,7 @@ def test_fair_price_rule_is_a_trial():
 
 def test_cached_price_follows_the_asking_sites_rule(client):
     B, Lv = {"Origin": "https://beta.costofexile.com"}, {"Origin": "https://costofexile.com"}
-    ask = lambda h: client.post("/v1/query", json={"league": "Standard", "item": HOOD}, headers=h).json()
+    ask = lambda h: client.post("/v1/query", json={"league": "Standard", "item": BAND}, headers=h).json()
     q = ask(Lv)
     client.post("/v1/prices", json={"league": "Standard", "key": q["key"], "prices": [0.03, 1, 6, 9], "total": 40, "mode": "strict", "first": 40}, headers=Lv)
     assert ask(Lv)["cached"]["div"] == 1 and ask(Lv)["fair"] is False
@@ -840,7 +842,7 @@ def test_cached_price_follows_the_asking_sites_rule(client):
 def test_widen_trial_loosens_by_one_mod_only(client):
     """Fewer than 8 matches: the testing sites try a search that may miss one more mod (never half of them).
     Items with 4+ searched mods; key mods stay required; jewels and 3-mod items are left alone."""
-    it = {"base": "Woven Cap", "rarity": "rare", "mods": ["54% increased Evasion Rating", "+38% to Fire Resistance", "+120 to maximum Life", "+150 to Accuracy Rating", "+60 to maximum Energy Shield"]}
+    it = {"base": "Gold Ring", "rarity": "rare", "mods": ["54% increased Evasion Rating", "+38% to Fire Resistance", "+120 to maximum Life", "+150 to Accuracy Rating", "+60 to maximum Energy Shield"]}
     ask = lambda o, item=it: client.post("/v1/query", json={"league": "Standard", "item": item}, headers={"Origin": o}).json()
     live, beta = ask("https://costofexile.com"), ask("https://beta.costofexile.com")
     count = lambda q: next(g for g in q["query"]["stats"] if g["type"] == "count")
@@ -851,7 +853,7 @@ def test_widen_trial_loosens_by_one_mod_only(client):
     assert (beta["widen_below"], beta["widen_max"]) == (8, 300) and live["widen_below"] is None and live["loose"] != beta["loose"]
     boots = ask("https://beta.costofexile.com", {"base": "Drakeskin Boots", "rarity": "rare", "mods": ["25% increased Movement Speed", "+80 to maximum Life", "+30% to Fire Resistance", "+150 to Accuracy Rating", "+60 to maximum Energy Shield", "30% increased Evasion Rating"]})
     assert any(g["type"] == "and" and g["filters"][0]["value"].get("max") == 28 for g in boots["loose"]["query"]["stats"])   # movement speed still required
-    assert ask("https://beta.costofexile.com", HOOD)["widen_below"] is None       # 3 searched mods: no step to take
+    assert ask("https://beta.costofexile.com", BAND)["widen_below"] is None       # 3 searched mods: no step to take
 
 
 def test_keep_trial_holds_a_flask_price_for_a_week(client):
@@ -863,13 +865,43 @@ def test_keep_trial_holds_a_flask_price_for_a_week(client):
     FLASK = {"base": "Ultimate Life Flask", "rarity": "magic", "mods": []}
     ask = lambda h, item: client.post("/v1/query", json={"league": "Standard", "item": item}, headers=h).json()
     post = lambda key, cat: client.post("/v1/prices", json={"league": "Standard", "key": key, "prices": [1.0, 1.1, 1.2], "total": 40, "mode": "strict", "first": 40, "cat": cat}, headers=Lv)
-    f, h = ask(Lv, FLASK), ask(Lv, HOOD)
+    f, h = ask(Lv, FLASK), ask(Lv, BAND)
     assert f["category"] == "flask.life"
     assert post(f["key"], "flask.life").status_code == 204 and post(h["key"], "armour.helmet").status_code == 204
-    assert ask(Lv, FLASK)["cached"] and ask(B, FLASK)["cached"] and ask(Lv, HOOD)["cached"]
+    assert ask(Lv, FLASK)["cached"] and ask(B, FLASK)["cached"] and ask(Lv, BAND)["cached"]
     main.prices.db.execute("update contrib set at = ?", (time.time() - 3 * 86400,))      # three days pass
     assert ask(B, FLASK)["cached"]["div"] == 1.0
-    assert ask(Lv, FLASK)["cached"] is None and ask(Lv, HOOD)["cached"] is None and ask(B, HOOD)["cached"] is None
+    assert ask(Lv, FLASK)["cached"] is None and ask(Lv, BAND)["cached"] is None and ask(B, BAND)["cached"] is None
     assert main.prices.prune() == 0                                                      # and upkeep keeps the week
     main.prices.db.execute("update contrib set at = ?", (time.time() - 8 * 86400,))
     assert ask(B, FLASK)["cached"] is None and main.prices.prune() == 2
+
+
+def test_armour_is_searched_by_its_defences_on_the_testing_sites(client):
+    """Trial "defs": armour is searched by how much armour / evasion / energy shield it has (as weapons are by DPS),
+    and its defence mods drop out of the mod filters. Every site is told the item's own figures, to show them."""
+    ask = lambda o, it=HOOD: client.post("/v1/query", json={"league": "Standard", "item": it}, headers={"Origin": o}).json()
+    live, beta = ask("https://costofexile.com"), ask("https://beta.costofexile.com")
+    eq = lambda r, name: r[name]["query"]["filters"]["equipment_filters"]["filters"]
+    ids = lambda r, name: {f["id"] for g in r[name]["query"]["stats"] for f in g["filters"]}
+    # a 296-evasion cap with 91% increased evasion and 20% quality: 678
+    assert live["own"] == beta["own"] == {"ev": 678}
+    assert eq(live, "strict") == {"ar": {"max": 0}, "ev": {"min": 1}, "es": {"max": 0}} and "explicit.stat_124859000" in ids(live, "strict")
+    assert eq(beta, "strict") == {"ar": {"max": 0}, "ev": {"min": 576}, "es": {"max": 0}}          # 85%
+    assert eq(beta, "loose")["ev"] == {"min": 508} and eq(beta, "ceil")["ev"] == {"min": 678}      # 75%, and all of it
+    assert "explicit.stat_124859000" not in ids(beta, "strict") | ids(beta, "ceil")                # the evasion mod is in the total
+    assert ids(beta, "strict") == {"pseudo.pseudo_total_life", "pseudo.pseudo_total_elemental_resistance"}
+    shown = [f for f in beta["filters"] if f.get("def")]
+    assert shown == [{"text": "678 evasion (at 20% quality)", "min": 576, "pseudo": False, "level": False, "def": True}] and not [f for f in live["filters"] if f.get("def")]
+    assert beta["key"] != live["key"]
+    # the same mods on a base with less evasion is a different item: its price isn't shared
+    low = ask("https://beta.costofexile.com", {**HOOD, "mods": HOOD["mods"][1:]})
+    assert low["own"]["ev"] < 678 and low["key"] != beta["key"]
+    batch = client.post("/v1/query/batch", json={"league": "Standard", "items": [HOOD, BAND]}, headers={"Origin": "https://costofexile.com"}).json()["items"]
+    assert batch[0]["own"] == {"ev": 678} and batch[1]["own"] is None
+    # an item at lower quality shows its own figure, and is searched as the trade site lists it (at 20%)
+    raw = ask("https://beta.costofexile.com", {**HOOD, "quality": 0})
+    assert raw["own"] == {"ev": 565} and eq(raw, "strict")["ev"] == {"min": 576}
+    # upgrade cards are told each listing's defences
+    s = client.post("/v1/upgrades/score", json={"item": HOOD, "goal": "life", "listings": [{"iid": "a", "base": "Woven Cap", "div": 1, "mods": {"e": ["+130 to maximum Life"]}, "ext": {"ev": 900}}]}).json()["scores"][0]
+    assert s["defs"] == {"ev": 900}

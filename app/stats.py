@@ -29,6 +29,15 @@ WEAPONS: dict[str, list[int]] = json.loads((Path(__file__).parent / "assets" / "
 # armour base -> [armour, evasion, energy shield] of the plain base: which of the three it has is its armour type
 DEFENCES: dict[str, list[float]] = json.loads((Path(__file__).parent / "assets" / "defences.json").read_text())
 DEF_NAMES = {"ar": "armour", "ev": "evasion", "es": "energy shield"}
+# the mods that change an armour piece's own defences (on armour these are local: they are part of its totals)
+DEF_INC = {
+    "#% increased Armour": ["ar"], "#% increased Evasion Rating": ["ev"], "#% increased Energy Shield": ["es"],
+    "#% increased maximum Energy Shield": ["es"], "#% increased Armour and Evasion": ["ar", "ev"],
+    "#% increased Armour and Energy Shield": ["ar", "es"], "#% increased Evasion and Energy Shield": ["ev", "es"],
+    "#% increased Armour, Evasion and Energy Shield": ["ar", "ev", "es"],
+}
+DEF_FLAT = {"# to Armour": "ar", "# to Evasion Rating": "ev", "# to maximum Energy Shield": "es"}
+DEF_MODS = set(DEF_INC) | set(DEF_FLAT)
 CEIL_ROLL = 1.0     # the "as good as yours" search: every searched mod at its full roll
 
 
@@ -256,6 +265,10 @@ EXPERIMENTS: dict[str, str] = {
              "123 that shared 2 of 4 started at 2 c.",
     "fair": "The price is the cheapest listing unless that is under half the median of the listings read; then it "
             "is the median. Three listings at 1, 6 and 9 div were priced 1 div, which the owner called a steal.",
+    "defs": "Armour is searched by how much armour, evasion or energy shield it has (85% of the item's or more, as the "
+            "trade site lists it at 20% quality), the way weapons are searched by physical DPS; its defence mods drop "
+            "out of the mod filters. Before, only the armour type was asked for, so a 1500 energy shield coat was "
+            "compared with 300 energy shield ones that shared its other mods.",
     "keep": "A flask or charm that anyone priced in the last 7 days keeps that price instead of being searched again "
             "(other items: 1 day). They were 5 of 14 searches on a character and 14 c of its 32 div, and the "
             "trade site's search limit made that character take 2 min 41 s.",
@@ -312,6 +325,21 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
         matched = [m for m in matched if template(m["line"])[0] not in PDPS_MODS]
     else:
         pdps = None
+    # Armour: its value is partly its armour / evasion / energy shield, which depends on the base AND the defence
+    # mods (a 1500 ES coat and a 300 ES one can share every other mod). own = the figures the game shows (its own
+    # quality), for the page. Trial "defs" (see EXPERIMENTS): the search asks for the totals, the way weapons are
+    # searched by DPS, and the defence mods drop out of the mod filters. The trade site compares at 20% quality.
+    kind = armour_type(item["base"])
+    own = defs = None
+    if kind:
+        from .upgrades import TRADE_Q, item_stats, own_lines      # (upgrades imports this module)
+        at = lambda q: item_stats(item["base"], own_lines(item), q, runes=item.get("rmods") or [])
+        shown_q, trade_q = at(item.get("quality") or 0), at(max(item.get("quality") or 0, TRADE_Q))
+        own = {d: int(shown_q[d]) for d in kind if shown_q[d] > 0} or None
+        if "defs" in trying:
+            defs = {d: int(trade_q[d]) for d in kind if trade_q[d] > 0} or None
+    if defs:
+        matched = [m for m in matched if template(m["line"])[0] not in DEF_MODS]
     totals: dict[str, float] = {}
     attrs: dict[str, float] = {}           # strength/dexterity/intelligence from their own (or two-attribute) mods
     every = 0.0                            # "+# to all Attributes"
@@ -392,10 +420,18 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     # Armour type: an evasion helmet is compared with evasion helmets. Of the ten cheapest comparables for evasion
     # helmets and coats, only one or two were evasion: the rest were energy shield and armour pieces that happened
     # to share life and resistances, which other builds buy and which sell for less or more for their own reasons.
-    kind = armour_type(item["base"])
     typed = {d: ({"min": 1} if d in kind else {"max": 0}) for d in ("ar", "ev", "es")} if kind else None
     if typed:
         base["filters"]["equipment_filters"] = {"filters": typed}
+
+    def eqf(share: float):
+        """The trade site's own item figures to ask for: a weapon's physical DPS, or (trial "defs") an armour
+        piece's defences, at this share of the item's. None: nothing beyond the armour type."""
+        if pdps:
+            return {"pdps": {"min": math.floor(pdps * share)}}
+        if defs:
+            return {**typed, **{d: {"min": max(1, math.floor(x * share))} for d, x in defs.items()}}
+        return None
     # No level-requirement cap. Low-level gear used to be compared only with items wearable at its level ("twink"
     # pricing), which left 0 to 5 comparables on a levelling character: boots bought for a few chaos priced at 19
     # div, a helmet with no price at all. Without the cap the same items matched 9 to 150 listings (promoted from
@@ -409,8 +445,8 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
         if n:
             stats.append({"type": "count", "value": {"min": max(1, n - miss_ok)}, "filters": pool})
         filt = {**base["filters"]}
-        if pdps:
-            filt["equipment_filters"] = {"filters": {"pdps": {"min": math.floor(pdps * share)}}}
+        if eqf(share):
+            filt["equipment_filters"] = {"filters": eqf(share)}
         return {"query": {**base, "filters": filt, "stats": stats}, "sort": {"price": "asc"}}
     # Main search: may miss one of the other mods when there are 3 or more (rare items with every mod at 80%+ of
     # yours are rare too, and the trade site limits how many searches a player may run). Weapons: 85% of the DPS.
@@ -422,12 +458,12 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     cstats = [{"type": "and", "filters": [{"id": m["ids"][0], **cval(m), "disabled": False}]} if len(m["ids"]) == 1
               else {"type": "count", "value": {"min": 1}, "filters": [{"id": i, **cval(m), "disabled": False} for i in m["ids"]]} for m in picked]
     cfilt = {**base["filters"]}
-    if pdps:
-        cfilt["equipment_filters"] = {"filters": {"pdps": {"min": math.floor(pdps)}}}
-    ceil = {"query": {**base, "filters": cfilt, "stats": cstats}, "sort": {"price": "asc"}} if picked or pdps else None
+    if eqf(1.0):
+        cfilt["equipment_filters"] = {"filters": eqf(1.0)}
+    ceil = {"query": {**base, "filters": cfilt, "stats": cstats}, "sort": {"price": "asc"}} if picked or pdps or defs else None
     # Trial "tight" (see EXPERIMENTS): between the main search and "as good as yours". Key mods keep their cap.
     tight = None
-    if "tight" in trying and (picked or pdps):
+    if "tight" in trying and (picked or pdps or defs):
         def tval(m):
             if not m["value"]:
                 return {}
@@ -438,8 +474,8 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
         tstats = [{"type": "and", "filters": [{"id": m["ids"][0], **tval(m), "disabled": False}]} if len(m["ids"]) == 1
                   else {"type": "count", "value": {"min": 1}, "filters": [{"id": i, **tval(m), "disabled": False} for i in m["ids"]]} for m in picked]
         tfilt = {**base["filters"]}
-        if pdps:
-            tfilt["equipment_filters"] = {"filters": {"pdps": {"min": math.floor(pdps * TIGHT_DPS)}}}
+        if eqf(TIGHT_DPS):
+            tfilt["equipment_filters"] = {"filters": eqf(TIGHT_DPS)}
         tight = {"query": {**base, "filters": tfilt, "stats": tstats}, "sort": {"price": "asc"}}
     # Wider search when the main one finds fewer than 3: the two strongest mods ("anchors", e.g. life and total
     # resistance on armour) are required and any one of the rest. "About half of the mods" let 748 helmets with
@@ -456,8 +492,8 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
         if extra:
             stats.append(extra)
         filt = {**base["filters"]}
-        if pdps:
-            filt["equipment_filters"] = {"filters": {"pdps": {"min": math.floor(pdps * share)}}}
+        if eqf(share):
+            filt["equipment_filters"] = {"filters": eqf(share)}
         return {"query": {**base, "filters": filt, "stats": stats}, "sort": {"price": "asc"}}
     # 5+ mods: both anchors + any one other; 4: just the anchors; 3 or fewer: about half (the main search is
     # already "2 of 3", so the helper skips an identical wider search).
@@ -476,8 +512,8 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     if need:
         stats = list(req) + ([{"type": "count", "value": {"min": 1}, "filters": top}] if top else [])
         filt = {**base["filters"]}
-        if pdps:
-            filt["equipment_filters"] = {"filters": {"pdps": {"min": math.floor(pdps * 0.7)}}}
+        if eqf(0.7):
+            filt["equipment_filters"] = {"filters": eqf(0.7)}
         widest = {"query": {**base, "filters": filt, "stats": stats}, "sort": {"price": "asc"}}
     elif n >= 5:
         widest = anchored(0.7, None)
@@ -502,10 +538,13 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     if kind:      # ... and the armour type, so an evasion helmet's price isn't shared with an energy shield one's
         keyed.append({"ids": ["type-" + "-".join(kind)], "value": None, "line": "type"})
         shown.insert(0, {"text": "Armour type: " + " and ".join(DEF_NAMES[d] for d in kind) + " only", "min": None, "pseudo": False, "level": False, "type": True})
+    for d, x in (defs or {}).items():     # ... and (trial "defs") how much of each defence it has
+        keyed.append({"ids": ["def-" + d], "value": x, "line": d})
+        shown.insert(1, {"text": f"{x} {DEF_NAMES[d]} (at 20% quality)", "min": math.floor(x * 0.85), "pseudo": False, "level": False, "def": True})
     if req_max:   # ... and the level cap (5-level steps), so twink prices aren't shared with endgame ones
         keyed.append({"ids": ["req"], "value": req_max // 5 * 5, "line": "req"})
         shown.insert(0, {"text": f"Level requirement {req_max} or lower", "min": None, "pseudo": False, "level": False, "req": True})
     if jewel_all:     # a different search: its prices get their own key
         keyed.append({"ids": ["all-mods"], "value": None, "line": "all mods"})
-    return {"strict": strict, "loose": loose, "widest": widest, "ceil": ceil, "tight": tight, "widen": wide_step, "matched": keyed, "unmatched": unmatched,
+    return {"strict": strict, "loose": loose, "widest": widest, "ceil": ceil, "tight": tight, "widen": wide_step, "own": own, "matched": keyed, "unmatched": unmatched,
             "category": cat, "filters": shown}

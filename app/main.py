@@ -256,7 +256,7 @@ def query(body: QueryIn, req: Request):
     a = answer(q, body.item.base, body.league, trying(req))
     worn(body.league, q["category"], body.item)
     return {**a, "matched": [m["line"] for m in q["matched"]], "unmatched": q["unmatched"],
-            "category": q["category"], "filters": q["filters"],
+            "category": q["category"], "filters": q["filters"], "own": q["own"],
             "strict": q["strict"], "loose": q["loose"], "widest": q["widest"], "ceil": q["ceil"],
             "url": {"strict": trade_url(body.league, q["strict"]), "loose": trade_url(body.league, q["loose"])},
             "left": market.left(body.league, a["key"])}
@@ -274,7 +274,7 @@ def query_batch(body: BatchIn, req: Request):
         a = answer(q, it.base, body.league, trying(req))
         worn(body.league, q["category"], it)
         out.append({**a, "matched": len(q["matched"]), "unmatched": q["unmatched"],
-                    "category": q["category"], "filters": q["filters"],
+                    "category": q["category"], "filters": q["filters"], "own": q["own"],
                     "strict": q["strict"], "loose": q["loose"], "widest": q["widest"], "ceil": q["ceil"], "url": trade_url(body.league, q["strict"]),
                     "left": market.left(body.league, a["key"])})
     return {"items": out}

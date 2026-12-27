@@ -14,7 +14,7 @@ import json
 import re
 from pathlib import Path
 
-from .stats import CATEGORIES, DEFENCES, LEVEL_RE, PSEUDO_PARTS, template, weapon_pdps
+from .stats import CATEGORIES, DEF_FLAT, DEF_INC, DEFENCES, LEVEL_RE, PSEUDO_PARTS, template, weapon_pdps
 
 RES_PARTS = {k: v for k, v in PSEUDO_PARTS.items() if "Resistance" in k}
 
@@ -35,13 +35,7 @@ GOALS = {   # goal -> (label, unit, smallest gain worth showing, trade filter)
     "dps": ("Weapon physical DPS", "pDPS", 10, ("equip", "pdps")),
     "ms": ("Movement speed", "% speed", 5, ("stat", "pseudo.pseudo_increased_movement_speed")),
 }
-INC = {  # "% increased ..." mod -> which defences it raises
-    "#% increased Armour": ["ar"], "#% increased Evasion Rating": ["ev"], "#% increased Energy Shield": ["es"],
-    "#% increased maximum Energy Shield": ["es"], "#% increased Armour and Evasion": ["ar", "ev"],
-    "#% increased Armour and Energy Shield": ["ar", "es"], "#% increased Evasion and Energy Shield": ["ev", "es"],
-    "#% increased Armour, Evasion and Energy Shield": ["ar", "ev", "es"],
-}
-FLAT = {"# to Armour": "ar", "# to Evasion Rating": "ev", "# to maximum Energy Shield": "es"}
+INC, FLAT = DEF_INC, DEF_FLAT
 # "Bonded:" rune lines only work for one ascendancy: never counted
 BONDED = re.compile(r"^Bonded:", re.I)
 KEEP_DEF = 0.7      # an upgrade for life/resistances keeps at least this share of each defence the equipped item has
@@ -266,5 +260,6 @@ def score(item: dict, goal: str, listings: list[dict]) -> list[dict]:
         div = l.get("div") if isinstance(l.get("div"), (int, float)) else None
         out.append({"iid": l.get("iid"), "value": s[goal], "gain": round(g, 1),
                     "pct": round(g / now[goal] * 100) if now[goal] else None,
-                    "per_div": round(g / div, 1) if div and div > 0 and g > 0 else None, "diff": diff})
+                    "per_div": round(g / div, 1) if div and div > 0 and g > 0 else None, "diff": diff,
+                    "defs": {k: int(s[k]) for k in ("ar", "ev", "es") if s[k] > 0}})
     return out
