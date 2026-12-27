@@ -203,16 +203,17 @@ BETA_ORIGIN = re.compile(r"^https://(beta|dev)\.costofexile\.com$|^http://(127\.
 
 def trying(req: Request) -> frozenset:
     """Which trial search changes apply to this request: all of stats.EXPERIMENTS when it comes from a testing
-    site (the browser says which site a request came from in its Origin header), none from costofexile.com."""
+    site (the browser says which site a request came from in its Origin header); from costofexile.com, only the
+    promoted ones (stats.PROMOTED)."""
     from . import stats as S
-    return frozenset(S.EXPERIMENTS) if BETA_ORIGIN.match(req.headers.get("origin") or "") else frozenset()
+    return frozenset(S.EXPERIMENTS) if BETA_ORIGIN.match(req.headers.get("origin") or "") else frozenset(S.PROMOTED & set(S.EXPERIMENTS))
 
 
 @app.get("/v1/experiments")
 def experiments(req: Request):
     """What the testing sites search differently from the live site, if anything."""
     from . import stats as S
-    return {"on": bool(trying(req)), "trials": S.EXPERIMENTS}
+    return {"on": bool(trying(req)), "trials": S.EXPERIMENTS, "live": sorted(S.PROMOTED & set(S.EXPERIMENTS))}
 
 
 RESULT_TRIALS = frozenset({"tight", "widen"})    # trials that change which search's result is used, not the search

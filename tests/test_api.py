@@ -20,6 +20,8 @@ def client(tmp_path, monkeypatch):
         del sys.modules[m]
     from fastapi.testclient import TestClient
     import app.main as main
+    import app.stats as S
+    S.LIVE, S.PROMOTED = S.PROMOTED, frozenset()   # the tests exercise the trial mechanism: nothing is promoted unless a test says so
     main.stats.load()
     return TestClient(main.app)
 
@@ -716,7 +718,7 @@ def test_trial_search_changes_only_reach_the_testing_sites(client, monkeypatch):
     live = ask("https://costofexile.com")
     monkeypatch.setattr(S, "EXPERIMENTS", {})
     assert ask("https://beta.costofexile.com")["key"] == live["key"]            # nothing on trial: same search, same key
-    assert client.get("/v1/experiments", headers={"Origin": "https://beta.costofexile.com"}).json() == {"on": False, "trials": {}}
+    assert client.get("/v1/experiments", headers={"Origin": "https://beta.costofexile.com"}).json() == {"on": False, "trials": {}, "live": []}
     assert ask("https://beta.costofexile.com")["key_trial"] is None
     monkeypatch.setitem(S.EXPERIMENTS, "tight", "example trial")
     assert ask("https://costofexile.com")["key_trial"] is None and ask(None)["key_trial"] is None
@@ -932,3 +934,22 @@ def test_life_res_es_counts_an_armour_pieces_whole_energy_shield(client):
     # a ring has no energy shield of its own: only its mod counts
     ring = main.upgrades.equipped({"base": "Gold Ring", "rarity": "rare", "mods": ["+60 to maximum Life", "+40 to maximum Energy Shield"]})
     assert ring["esp"] == 40 and ring["all"] == 100
+
+
+def test_promoted_trials_apply_on_the_live_site(client):
+    """Every trial is promoted (2026-12-27): costofexile.com searches and prices exactly as the testing sites do."""
+    import app.stats as S
+    assert S.LIVE == set(S.EXPERIMENTS) == {"tight", "widen", "jewel", "fair", "keep", "defs"}
+    ask = lambda o, it: client.post("/v1/query", json={"league": "Standard", "item": it}, headers={"Origin": o} if o else {}).json()
+    before = ask("https://costofexile.com", HOOD)
+    S.PROMOTED = S.LIVE
+    jewel = {"base": "Emerald", "rarity": "rare", "mods": ["+120 to maximum Life", "+38% to Fire Resistance", "54% increased Evasion Rating", "+30% to Cold Resistance"]}
+    flask = {"base": "Ultimate Life Flask", "rarity": "magic", "mods": []}
+    for it in (HOOD, BAND, jewel, flask):
+        live, beta, bare = ask("https://costofexile.com", it), ask("https://beta.costofexile.com", it), ask(None, it)
+        assert live == beta == bare, it["base"]
+    live = ask("https://costofexile.com", HOOD)
+    assert live != before and live["fair"] is True and live["tight"] and live["key_trial"]
+    assert live["strict"]["query"]["filters"]["equipment_filters"]["filters"]["ev"] == {"min": 576}
+    e = client.get("/v1/experiments", headers={"Origin": "https://costofexile.com"}).json()
+    assert e["on"] is True and e["live"] == sorted(S.LIVE)
