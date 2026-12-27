@@ -26,7 +26,7 @@ SITE = "https://costofexile.com"
 W, H = 1200, 630
 CARD_V = 2   # bump when the card layout changes: new image URL (preview caches refetch) and new cache file
 INK, INK2, INK3 = (236, 235, 240), (169, 168, 182), (111, 110, 124)
-HC, SC = (226, 74, 82), (88, 196, 132)
+HC, SC, DIV = (226, 74, 82), (88, 196, 132), (232, 200, 112)
 
 
 def decode(packed: str) -> dict:
@@ -62,7 +62,12 @@ def summary(p: dict) -> dict:
     name = _clip(c.get("name") or "", 28)
     # unnamed characters carry the site's fallback name ("Witchhunter · Lv 88"): don't repeat it next to the build
     fallback = not name or bool(re.fullmatch(r".+ · Lv \d+", name))
-    return {"name": name if not fallback else (cls or "A character"), "fallback": fallback,
+    conf = None      # overall price confidence, worked out by the page: {score 0-100, word, mix [good%, fair%, low%]}
+    k = p.get("conf")
+    if (isinstance(k, dict) and isinstance(k.get("score"), (int, float)) and 0 <= k["score"] <= 100 and k.get("word") in ("low", "fair", "good", "high")
+            and isinstance(k.get("mix"), list) and len(k["mix"]) == 3 and all(isinstance(x, (int, float)) and 0 <= x <= 100 for x in k["mix"])):
+        conf = {"score": int(round(k["score"])), "word": k["word"], "mix": [float(x) for x in k["mix"]]}
+    return {"name": name if not fallback else (cls or "A character"), "fallback": fallback, "conf": conf,
             "meta": " · ".join(b for b in bits if b),
             "level": level, "cls": cls, "base_cls": base_cls,
             "league": league, "hc": league.startswith("HC "), "value": value, "when": when,
@@ -75,6 +80,8 @@ def page(sid: str, p: dict, base: str) -> str:
     title = who if s["fallback"] and who else f"{s['name']}, {who}" if who else s["name"]
     title += f": {s['value']} of gear" if s["value"] else " on CostofExile"
     desc = " · ".join(x for x in [s["meta"], s["league"], f"{s['items']} items priced at market value"] if x)
+    if s["conf"]:
+        desc += f" · price confidence {s['conf']['word']} ({s['conf']['score']}/100)"
     if s["died"]:
         desc = "☠ Died in Hardcore · " + desc
     target = f"{SITE}/character.html#s={sid}"
@@ -173,7 +180,21 @@ def card(p: dict) -> bytes:
         if s["died"]:
             d.text((x + bw + 48, by + 8), "DIED IN HC", font=f_b, fill=HC)
     foot = f"{s['items']} items · shared {s['when']}" if s["when"] else f"{s['items']} items"
-    d.text((x, H - 70), foot, font=_font("IBMPlexMono-Medium.ttf", 20), fill=INK3)
+    f_f = _font("IBMPlexMono-Medium.ttf", 20)
+    d.text((x, H - 70), foot, font=f_f, fill=INK3)
+    if s["conf"]:    # price confidence, top right: the word and score, over a bar of the value that is good / fair / low
+        k, cw = s["conf"], 380
+        cx = x + max_w - cw
+        col = {"low": HC, "fair": DIV, "good": SC, "high": SC}[k["word"]]
+        d.text((cx, 70), "PRICE CONFIDENCE", font=f_f, fill=INK3)
+        lab = f"{k['word'].upper()} {k['score']}/100"
+        d.text((cx + cw - d.textlength(lab, font=f_f), 70), lab, font=f_f, fill=col)
+        tot, bx = sum(k["mix"]) or 1, cx
+        for share, c in zip(k["mix"], (SC, DIV, HC)):
+            w = round(cw * share / tot)
+            if w > 0:
+                d.rectangle((bx, 104, min(bx + w, cx + cw) - 1, 113), fill=c)
+            bx += w
     buf = BytesIO()
     img.save(buf, "PNG", optimize=True)
     return buf.getvalue()

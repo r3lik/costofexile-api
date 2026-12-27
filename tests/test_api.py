@@ -170,6 +170,15 @@ def test_link_preview_page_and_card(client):
     import io
     assert Image.open(io.BytesIO(img.content)).size == (1200, 630)
     assert client.get("/c/zzzzzzzz", follow_redirects=False).status_code == 302
+    # a link whose page worked out the overall price confidence: said in the description and drawn on the card
+    q = {**p, "conf": {"score": 31, "word": "low", "mix": [13.3, 13.6, 73.2]}}
+    s2 = client.post("/v1/share", json={"payload": _packed(q)}).json()["id"]
+    assert "price confidence low (31/100)" in client.get(f"/c/{s2}").text and "price confidence" not in page.text
+    card = Image.open(io.BytesIO(client.get(f"/c/{s2}.png").content)).convert("RGB")
+    assert card.size == (1200, 630) and card.getpixel((1120, 108)) == (226, 74, 82) and card.getpixel((755, 108)) == (88, 196, 132)   # the bar: mostly red, green at its left
+    assert Image.open(io.BytesIO(img.content)).convert("RGB").getpixel((1120, 108)) != (226, 74, 82)
+    bad = client.post("/v1/share", json={"payload": _packed({**p, "conf": {"score": "x", "word": "<b>", "mix": [1]}})}).json()["id"]
+    assert "price confidence" not in client.get(f"/c/{bad}").text and client.get(f"/c/{bad}.png").status_code == 200
 
 
 def test_preview_answers_head(client):
