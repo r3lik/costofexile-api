@@ -137,6 +137,9 @@ class Graveyard:
         for e in out:
             e["items"] = json.loads(e["items"] or "[]")
             vals = json.loads(e.pop("vals") or "[]")
+            # each top item's type as a 4th field ("Empyrean Strap" is a Fine Belt); None when the name already says it
+            base = {v[1]: str(v[0]).split("|", 1)[1] for v in vals if "|" in str(v[0])}
+            e["items"] = [[*it[:3], b if (b := base.get(it[0])) and b.lower() not in str(it[0]).lower() else None] for it in e["items"]]
             if today_price and vals:
                 e["today"] = round(sum((today_price(v[0]) if v[2] == "u" and today_price(v[0]) is not None else v[3] or 0)
                                        for v in vals), 3)

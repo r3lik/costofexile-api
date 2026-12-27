@@ -253,6 +253,7 @@ def test_graveyard_add_list_remove(client):
     assert g["count"] == 1 and e["name"] == "Vexmora" and e["level"] == 88 and e["killer"] == "Xesht" and e["played"] == 2400
     assert e["value"] == 40 + 2.5 + 500          # server prices: unique from history, rares capped, browser total ignored
     assert e["items"][0][0] == "Fake Boots" and e["died"] == "2026-12-20" and (e["priced"], e["nitems"]) == (3, 3)
+    assert [i[3] for i in e["items"]] == ["Leather Boots", "Topaz Ring", "Iron Cap"]     # each item's type, for the list
     # the owner re-sends after re-pricing: same entry (new share link); known prices stay as at death
     p2 = {**p, "px": [None, {"div": 4.0}, None], "at": 2}
     r2 = client.post("/v1/graveyard", json={"payload": _pack(p2), "token": tok})
