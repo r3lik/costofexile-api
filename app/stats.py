@@ -256,6 +256,9 @@ EXPERIMENTS: dict[str, str] = {
              "123 that shared 2 of 4 started at 2 c.",
     "fair": "The price is the cheapest listing unless that is under half the median of the listings read; then it "
             "is the median. Three listings at 1, 6 and 9 div were priced 1 div, which the owner called a steal.",
+    "keep": "A flask or charm that anyone priced in the last 7 days keeps that price instead of being searched again "
+            "(other items: 1 day). They were 5 of 14 searches on a character and 14 c of its 32 div, and the "
+            "trade site's search limit made that character take 2 min 41 s.",
 }
 TIGHT_ROLL = 0.9     # the tight search: each mod at 90% of its roll or better...
 TIGHT_FROM = 300     # ...used when the main search matched at least this many listings

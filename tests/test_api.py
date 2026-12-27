@@ -90,6 +90,8 @@ def test_shared_prices_last_a_day(tmp_path):
     assert c.get("k" * 24, "L") is not None          # 23 h old: still served
     c.db.execute("update contrib set at=?", (time.time() - 25 * 3600,)); c.db.commit()
     assert c.get("k" * 24, "L") is None              # 25 h old: expired
+    assert c.prune() == 0                            # kept a week on disk (trial "keep" reads flasks that long)
+    c.db.execute("update contrib set at=?", (time.time() - 8 * 86400,)); c.db.commit()
     assert c.prune() == 1
 
 
@@ -840,3 +842,24 @@ def test_widen_trial_loosens_by_one_mod_only(client):
     boots = ask("https://beta.costofexile.com", {"base": "Drakeskin Boots", "rarity": "rare", "mods": ["25% increased Movement Speed", "+80 to maximum Life", "+30% to Fire Resistance", "+150 to Accuracy Rating", "+60 to maximum Energy Shield", "30% increased Evasion Rating"]})
     assert any(g["type"] == "and" and g["filters"][0]["value"].get("max") == 28 for g in boots["loose"]["query"]["stats"])   # movement speed still required
     assert ask("https://beta.costofexile.com", HOOD)["widen_below"] is None       # 3 searched mods: no step to take
+
+
+def test_keep_trial_holds_a_flask_price_for_a_week(client):
+    """Trial "keep": on a testing site a flask or charm priced in the last 7 days isn't searched again; the live
+    site, and every other kind of item, still wants a price from the last day."""
+    import time
+    import app.main as main
+    B, Lv = {"Origin": "https://beta.costofexile.com"}, {"Origin": "https://costofexile.com"}
+    FLASK = {"base": "Ultimate Life Flask", "rarity": "magic", "mods": []}
+    ask = lambda h, item: client.post("/v1/query", json={"league": "Standard", "item": item}, headers=h).json()
+    post = lambda key, cat: client.post("/v1/prices", json={"league": "Standard", "key": key, "prices": [1.0, 1.1, 1.2], "total": 40, "mode": "strict", "first": 40, "cat": cat}, headers=Lv)
+    f, h = ask(Lv, FLASK), ask(Lv, HOOD)
+    assert f["category"] == "flask.life"
+    assert post(f["key"], "flask.life").status_code == 204 and post(h["key"], "armour.helmet").status_code == 204
+    assert ask(Lv, FLASK)["cached"] and ask(B, FLASK)["cached"] and ask(Lv, HOOD)["cached"]
+    main.prices.db.execute("update contrib set at = ?", (time.time() - 3 * 86400,))      # three days pass
+    assert ask(B, FLASK)["cached"]["div"] == 1.0
+    assert ask(Lv, FLASK)["cached"] is None and ask(Lv, HOOD)["cached"] is None and ask(B, HOOD)["cached"] is None
+    assert main.prices.prune() == 0                                                      # and upkeep keeps the week
+    main.prices.db.execute("update contrib set at = ?", (time.time() - 8 * 86400,))
+    assert ask(B, FLASK)["cached"] is None and main.prices.prune() == 2

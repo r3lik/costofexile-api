@@ -49,6 +49,7 @@ def cheap_end(prices: list[float], fair: bool = False) -> float | None:
     return s[0]
 
 
+KEEP_TTL = 7 * 86400   # trial "keep": how long a flask's or charm's price stands in for a new search
 WALL = 1.5   # listings priced within 1.5x of the cheapest real one stand "at the same price"
 
 
@@ -96,9 +97,10 @@ class PriceCache:
                          ",".join(f"{p:.4f}" for p in top) if ceil is not None else None, ctotal))
         self.db.commit()
 
-    def get(self, key: str, league: str, fair: bool = False) -> dict | None:
+    def get(self, key: str, league: str, fair: bool = False, ttl: int | None = None) -> dict | None:
+        """ttl: how old a search may be to count; the usual day unless the caller keeps this kind of item longer."""
         rows = self.db.execute("select prices, at, total, ceil, ctotal from contrib where key=? and league=? and at>? order by at desc",
-                               (key, league, time.time() - self.ttl)).fetchall()
+                               (key, league, time.time() - (ttl or self.ttl))).fetchall()
         if not rows:
             return None
         # each contributor's own cheapest real listing, then the median of those: one bad actor can't drag it far
@@ -118,6 +120,6 @@ class PriceCache:
 
     def prune(self) -> int:
         self.db.execute("delete from runs where at<?", (time.time() - RUNS_DAYS * 86400,))
-        cur = self.db.execute("delete from contrib where at<?", (time.time() - self.ttl,))
+        cur = self.db.execute("delete from contrib where at<?", (time.time() - max(self.ttl, KEEP_TTL),))
         self.db.commit()
         return cur.rowcount

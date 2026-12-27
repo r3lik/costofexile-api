@@ -37,7 +37,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from .cache import PriceCache
+from .cache import KEEP_TTL, PriceCache
 from .feedback import Feedback
 from .history import PriceHistory
 from .graveyard import Graveyard
@@ -221,8 +221,10 @@ def answer(q: dict, base: str, league: str, tr: frozenset) -> dict:
     and is stored under `key` from wherever it was found. A testing site reads its trial price first; it falls back
     to the shared one only when no trial rule would have changed it (the main search matched 8 to 299)."""
     key = fingerprint(q["category"] or base, q["matched"])
+    # Trial "keep" (see EXPERIMENTS): a flask or charm priced in the last week isn't searched again
+    ttl = KEEP_TTL if "keep" in tr and str(q["category"] or "").startswith("flask") else None
     out = {"key": key, "key_trial": None, "tight": q["tight"], "tight_from": TIGHT_FROM if q["tight"] else None,
-           "widen_below": None, "widen_max": None, "fair": "fair" in tr, "cached": prices.get(key, league, "fair" in tr)}
+           "widen_below": None, "widen_max": None, "fair": "fair" in tr, "cached": prices.get(key, league, "fair" in tr, ttl)}
     if tr & RESULT_TRIALS:
         out["key_trial"] = kt = fingerprint(q["category"] or base, q["matched"] + [{"ids": ["try-result"], "value": None}])
         if q.get("widen"):
@@ -231,7 +233,7 @@ def answer(q: dict, base: str, league: str, tr: frozenset) -> dict:
         low = WIDEN_BELOW if q.get("widen") else 0
         high = TIGHT_FROM if q["tight"] else 10 ** 9
         plain = shared and shared.get("total") is not None and low <= shared["total"] < high
-        out["cached"] = prices.get(kt, league, "fair" in tr) or (shared if plain else None)
+        out["cached"] = prices.get(kt, league, "fair" in tr, ttl) or (shared if plain else None)
     return out
 
 
