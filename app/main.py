@@ -3,6 +3,7 @@
   GET  /healthz, /readyz         liveness / readiness for Kubernetes
   POST /v1/query                 item -> official trade search (strict + loose) + fingerprint + cached price
   POST /v1/query/batch           same for up to 30 items (a whole character) in one call
+  GET  /v1/pob?u=<pobb.in link>   the build code behind a pobb.in link
   POST /v1/own                   items -> each one's own armour / evasion / energy shield (for items with no search)
   GET  /v1/prices/{key}          shared price for a fingerprint, if anyone contributed one recently
   POST /v1/prices                contribute asking prices seen in your own trade search
@@ -339,6 +340,36 @@ class ScoreIn(BaseModel):
     item: Item
     goal: str = Field(max_length=10)
     listings: list[dict] = Field(default_factory=list, max_length=30)
+
+
+POBB = re.compile(r"^(?:https?://)?(?:www\.)?pobb\.in/(?:pob/)?([A-Za-z0-9_-]{4,32})(?:/raw)?/?(?:[?#].*)?$")
+
+
+def pobb_fetch(pid: str) -> tuple[int, str]:
+    """(status, text) of pobb.in's public raw build code. Its own function so the tests can stand in for it."""
+    import httpx
+    r = httpx.get(f"https://pobb.in/{pid}/raw", headers={"User-Agent": "costofexile.com (build link import)"}, timeout=10, follow_redirects=False)
+    return r.status_code, r.text[:600_000]
+
+
+@app.get("/v1/pob")
+def pob_link(u: str, req: Request):
+    """The build code behind a pobb.in link (a browser page can't read pobb.in itself). Only pobb.in, only its
+    /<id>/raw address built from the id, so this can't be pointed at anything else."""
+    limit(req, 20, 60)
+    m = POBB.match(u.strip())
+    if not m:
+        raise HTTPException(400, "Only pobb.in links can be read. For other sites, open the link and copy the build code.")
+    try:
+        status, text = pobb_fetch(m.group(1))
+    except Exception:
+        raise HTTPException(502, "pobb.in didn't answer. Try again, or paste the build code.")
+    if status == 404:
+        raise HTTPException(404, "pobb.in has no build at that link.")
+    code = text.strip()
+    if status != 200 or not re.fullmatch(r"[A-Za-z0-9_\-+/=]{50,}", code):
+        raise HTTPException(502, "pobb.in didn't return a build code. Try again, or paste the build code.")
+    return {"code": code}
 
 
 @app.post("/v1/own")

@@ -953,3 +953,19 @@ def test_promoted_trials_apply_on_the_live_site(client):
     assert live["strict"]["query"]["filters"]["equipment_filters"]["filters"]["ev"] == {"min": 576}
     e = client.get("/v1/experiments", headers={"Origin": "https://costofexile.com"}).json()
     assert e["on"] is True and e["live"] == sorted(S.LIVE)
+
+
+def test_pobb_in_link_gives_its_build_code(client, monkeypatch):
+    import app.main as main
+    asked = []
+    monkeypatch.setattr(main, "pobb_fetch", lambda pid: (asked.append(pid), (200, "eNrt" + "A" * 80 + "\n") if pid == "vM8fJGX8uuM5" else (404, "{}"))[1])
+    for u in ("https://pobb.in/vM8fJGX8uuM5", "pobb.in/vM8fJGX8uuM5/raw", " https://pobb.in/pob/vM8fJGX8uuM5 "):
+        assert client.get("/v1/pob", params={"u": u}).json() == {"code": "eNrt" + "A" * 80}
+    assert client.get("/v1/pob", params={"u": "https://pobb.in/nothere1"}).status_code == 404
+    n = len(asked)
+    # nothing but pobb.in, and nothing that could steer the request elsewhere
+    for u in ("https://evil.example/pobb.in/abcdefgh", "https://pobb.in.evil.example/abcdefgh", "https://pobb.in/a/../../x", "https://pobb.in/abc%40evil", "http://127.0.0.1/abcdefgh", "https://pob.codes/b/abcdefgh"):
+        assert client.get("/v1/pob", params={"u": u}).status_code == 400, u
+    assert len(asked) == n
+    monkeypatch.setattr(main, "pobb_fetch", lambda pid: (200, "<html>not a code</html>"))
+    assert client.get("/v1/pob", params={"u": "pobb.in/abcdefgh"}).status_code == 502
