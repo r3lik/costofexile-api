@@ -24,7 +24,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 ASSETS = Path(__file__).parent / "assets"
 SITE = "https://costofexile.com"
 W, H = 1200, 630
-CARD_V = 2   # bump when the card layout changes: new image URL (preview caches refetch) and new cache file
+CARD_V = 3   # bump when the card layout changes: new image URL (preview caches refetch) and new cache file
 INK, INK2, INK3 = (236, 235, 240), (169, 168, 182), (111, 110, 124)
 HC, SC, DIV = (226, 74, 82), (88, 196, 132), (232, 200, 112)
 
@@ -140,14 +140,14 @@ def card(p: dict) -> bytes:
     x, max_w = 470, W - 470 - 70
     d.text((x, 70), "costofexile.com", font=_font("IBMPlexMono-Medium.ttf", 22), fill=INK3, spacing=4)
     y = 128
-    f_name = _fit(d, s["name"], "Fontin-SmallCaps.ttf", 84, None, max_w)
+    f_name = _fit(d, s["name"], "MarcellusSC-Regular.ttf", 84, None, max_w)
     d.text((x, y), s["name"], font=f_name, fill=INK)
     y += f_name.size + 26
     # build line: [LEVEL 74]  Witchhunter  Mercenary
     if s["level"] or s["cls"]:
         bx = x
         if s["level"]:
-            f_l, f_n = _font("Fontin-SmallCaps.ttf", 26), _font("Fontin-SmallCaps.ttf", 44)
+            f_l, f_n = _font("MarcellusSC-Regular.ttf", 26), _font("MarcellusSC-Regular.ttf", 44)
             lw, nw = d.textlength("Level", font=f_l), d.textlength(str(s["level"]), font=f_n)
             box = (bx, y - 4, bx + lw + nw + 44, y + 54)
             d.rectangle(box, fill=tuple(int(c * 0.16) for c in acc), outline=tuple(int(c * 0.7) for c in acc), width=2)
@@ -155,14 +155,14 @@ def card(p: dict) -> bytes:
             d.text((bx + 28 + lw, y + 2), str(s["level"]), font=f_n, fill=acc)
             bx = box[2] + 22
         if s["cls"] and not s["fallback"]:   # an unnamed character already shows its ascendancy as the name
-            f_c = _fit(d, s["cls"], "Fontin-SmallCaps.ttf", 48, None, x + max_w - bx)
+            f_c = _fit(d, s["cls"], "MarcellusSC-Regular.ttf", 48, None, x + max_w - bx)
             d.text((bx, y + 2), s["cls"], font=f_c, fill=INK)
             bx += d.textlength(s["cls"], font=f_c) + 16
         if s["base_cls"] and s["fallback"]:
-            d.text((bx, y + 17), s["base_cls"], font=_font("Fontin-SmallCaps.ttf", 30), fill=INK3)
+            d.text((bx, y + 17), s["base_cls"], font=_font("MarcellusSC-Regular.ttf", 30), fill=INK3)
         elif s["cls"] and not s["fallback"]:
-            if s["base_cls"] and bx + d.textlength(s["base_cls"], font=_font("Fontin-SmallCaps.ttf", 30)) < x + max_w:
-                d.text((bx, y + 17), s["base_cls"], font=_font("Fontin-SmallCaps.ttf", 30), fill=INK3)
+            if s["base_cls"] and bx + d.textlength(s["base_cls"], font=_font("MarcellusSC-Regular.ttf", 30)) < x + max_w:
+                d.text((bx, y + 17), s["base_cls"], font=_font("MarcellusSC-Regular.ttf", 30), fill=INK3)
         y += 72
     if s["value"]:
         d.text((x, y + 18), "GEAR VALUE", font=_font("IBMPlexMono-Medium.ttf", 20), fill=INK3)
