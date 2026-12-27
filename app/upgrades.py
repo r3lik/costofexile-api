@@ -58,7 +58,7 @@ def item_stats(base: str, lines: list[str], quality: float = 0, ext: dict | None
     runes = socketed rune lines: they only count toward armour/evasion/ES and weapon DPS (the trade site's figures
     include them). Life and resistance from runes is never counted on either side: a rune is worth +75 life or +18%
     resistance per socket and the buyer sockets their own, so counting them ranked rune-stuffed items as upgrades."""
-    out = {"spirit": 0.0, "all": 0.0, "esm": 0.0, "life": 0.0, "res": 0.0, "ms": 0.0, "ar": 0.0, "ev": 0.0, "es": 0.0, "dps": 0.0, "fire": 0.0, "cold": 0.0,
+    out = {"spirit": 0.0, "all": 0.0, "allm": 0.0, "esp": 0.0, "esm": 0.0, "life": 0.0, "res": 0.0, "ms": 0.0, "ar": 0.0, "ev": 0.0, "es": 0.0, "dps": 0.0, "fire": 0.0, "cold": 0.0,
            "lightning": 0.0, "chaos": 0.0}
     inc = {"ar": 0.0, "ev": 0.0, "es": 0.0}
     flat = {"ar": 0.0, "ev": 0.0, "es": 0.0}
@@ -102,10 +102,15 @@ def item_stats(base: str, lines: list[str], quality: float = 0, ext: dict | None
             # quality multiplies: a 296-evasion cap with 91% increased and 20% quality has 296 x 1.91 x 1.2 = 678
             out[d] = round((b + flat[d]) * (1 + inc[d] / 100) * (1 + (quality or 0) / 100))
     out["dps"] = weapon_pdps(base, matched, quality or 0) or 0.0
-    out["all"] = out["life"] + out["res"] + out["esm"]
     for k in ("ar", "ev", "es"):
         if ext and isinstance(ext.get(k), (int, float)):
             out[k] = float(ext[k])
+    # "Life + Res + ES": an energy shield armour piece counts ALL its energy shield (base, mods and quality: a 1500
+    # ES coat against a 300 ES one), anything else its "+# to maximum Energy Shield" mod. esp = that ES part;
+    # allm = the mods-only sum, which is what the trade site's totals can be searched by.
+    out["esp"] = out["es"] if es and str(CATEGORIES.get(base, "")).startswith("armour.") else out["esm"]
+    out["allm"] = out["life"] + out["res"] + out["esm"]
+    out["all"] = out["life"] + out["res"] + out["esp"]
     if ext and isinstance(ext.get("pdps"), (int, float)):
         out["dps"] = float(ext["pdps"])
     return out
@@ -167,7 +172,10 @@ def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res:
     label, unit, step, (kind, fid) = GOALS[goal]
     now = equipped(item)
     cur = now[goal]
-    target = max(cur * (1 + gain), cur + (step if gain >= 0.1 else step / 2))
+    # "all" is searched by the mods' sum (the trade site's totals leave out an armour piece's base energy shield);
+    # the listings are then scored with the whole energy shield, so a lower-ES base drops out there
+    seek = now["allm"] if goal == "all" else cur
+    target = max(seek * (1 + gain), seek + (step if gain >= 0.1 else step / 2))
     target = round(target, 1) if goal == "dps" else int(-(-target // 1))
     cat = CATEGORIES.get(item["base"])
     tf: dict = {"category": {"option": cat}} if cat else {}
@@ -254,8 +262,9 @@ def score(item: dict, goal: str, listings: list[dict]) -> list[dict]:
         mods = l.get("mods") if isinstance(l.get("mods"), dict) else {}
         lines = [x for k in kinds for x in (mods.get(k) or [])]
         s = item_stats(str(l.get("base") or ""), lines, TRADE_Q, l.get("ext") if isinstance(l.get("ext"), dict) else None, runes=mods.get("r") or [])
-        diff = {k: round(s[k] - now[k], 1) for k in ("spirit", "all", "life", "res", "esm", "fire", "cold", "lightning", "chaos", "es", "ar", "ev", "dps", "ms")
+        diff = {k: round(s[k] - now[k], 1) for k in ("spirit", "all", "life", "res", "esm", "esp", "fire", "cold", "lightning", "chaos", "es", "ar", "ev", "dps", "ms")
                 if round(s[k] - now[k], 1)}
+        diff["esp"] = round(s["esp"] - now["esp"], 1)      # always sent: the page reads the ES part of "Life + Res + ES" from it
         g = s[goal] - now[goal]
         div = l.get("div") if isinstance(l.get("div"), (int, float)) else None
         out.append({"iid": l.get("iid"), "value": s[goal], "gain": round(g, 1),

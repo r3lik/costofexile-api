@@ -280,6 +280,19 @@ WIDEN_BELOW = 8      # trial "widen": the wider search is tried when the main on
 WIDEN_MAX = 300      # ...and used when it matched 3 to this many (more is a deep market of half-alike items)
 
 
+def own_defences(item: dict, trade: bool = False) -> dict | None:
+    """An armour piece's own armour / evasion / energy shield from its base, mods, runes and quality: the figures
+    the game shows, or (trade=True) the trade site's, which lists everything at 20% quality or better. None for
+    anything that isn't armour."""
+    kind = armour_type(item["base"])
+    if not kind:
+        return None
+    from .upgrades import TRADE_Q, item_stats, own_lines      # (upgrades imports this module)
+    q = item.get("quality") or 0
+    s = item_stats(item["base"], own_lines(item), max(q, TRADE_Q) if trade else q, runes=item.get("rmods") or [])
+    return {d: int(s[d]) for d in kind if s[d] > 0} or None
+
+
 def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int = 6, market=None, league: str | None = None,
                 trying: frozenset = frozenset()) -> dict:
     """Search for items like this one: same item category, its best mods at >= 80% of its rolls.
@@ -332,12 +345,9 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     kind = armour_type(item["base"])
     own = defs = None
     if kind:
-        from .upgrades import TRADE_Q, item_stats, own_lines      # (upgrades imports this module)
-        at = lambda q: item_stats(item["base"], own_lines(item), q, runes=item.get("rmods") or [])
-        shown_q, trade_q = at(item.get("quality") or 0), at(max(item.get("quality") or 0, TRADE_Q))
-        own = {d: int(shown_q[d]) for d in kind if shown_q[d] > 0} or None
+        own = own_defences(item)
         if "defs" in trying:
-            defs = {d: int(trade_q[d]) for d in kind if trade_q[d] > 0} or None
+            defs = own_defences(item, trade=True)
     if defs:
         matched = [m for m in matched if template(m["line"])[0] not in DEF_MODS]
     totals: dict[str, float] = {}

@@ -3,6 +3,7 @@
   GET  /healthz, /readyz         liveness / readiness for Kubernetes
   POST /v1/query                 item -> official trade search (strict + loose) + fingerprint + cached price
   POST /v1/query/batch           same for up to 30 items (a whole character) in one call
+  POST /v1/own                   items -> each one's own armour / evasion / energy shield (for items with no search)
   GET  /v1/prices/{key}          shared price for a fingerprint, if anyone contributed one recently
   POST /v1/prices                contribute asking prices seen in your own trade search
   POST /v1/share                 store a shared character (compressed text from the site) -> short id
@@ -43,7 +44,7 @@ from .history import PriceHistory
 from .graveyard import Graveyard
 from .shares import ShareStore
 from . import preview
-from .stats import CATEGORIES, TIGHT_FROM, WIDEN_BELOW, WIDEN_MAX, StatIndex, build_query
+from .stats import CATEGORIES, TIGHT_FROM, WIDEN_BELOW, WIDEN_MAX, StatIndex, build_query, own_defences
 from .market import Market
 from . import upgrades
 
@@ -89,6 +90,10 @@ class QueryIn(BaseModel):
 
 class BatchIn(BaseModel):
     league: str = Field(max_length=60)
+    items: list[Item] = Field(min_length=1, max_length=30)
+
+
+class OwnIn(BaseModel):
     items: list[Item] = Field(min_length=1, max_length=30)
 
 
@@ -333,6 +338,14 @@ class ScoreIn(BaseModel):
     item: Item
     goal: str = Field(max_length=10)
     listings: list[dict] = Field(default_factory=list, max_length=30)
+
+
+@app.post("/v1/own")
+def own(body: OwnIn, req: Request):
+    """Each item's own armour / evasion / energy shield (null when it isn't armour): for items the page doesn't
+    ask a search for, such as uniques."""
+    limit(req, 30, 60)
+    return {"own": [own_defences(it.model_dump()) for it in body.items]}
 
 
 @app.post("/v1/upgrades/score")

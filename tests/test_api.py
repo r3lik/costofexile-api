@@ -435,10 +435,10 @@ def test_upgrades_read_trade_mod_tags_and_combined_goal(client):
     s = client.post("/v1/upgrades/score", json={"item": glove, "goal": "life", "listings": [lst]}).json()["scores"][0]
     assert s["gain"] == 11 and s["diff"]["fire"] == 10
     a = client.post("/v1/upgrades/score", json={"item": glove, "goal": "all", "listings": [lst]}).json()["scores"][0]
-    assert a["gain"] == 11 + 15 + 30          # life + res + ES from mods, one point each
+    assert a["gain"] == 11 + 15 + 36          # life + res + the wraps' own ES (+30 on an ES base, at 20% quality), one point each
     q = client.post("/v1/upgrades/query", json={"league": "Standard", "item": glove, "goal": "all", "gain": 0.05}).json()
     g = next(x for x in q["alts"] if x["mode"] == "best")["query"]["query"]["stats"][0]
-    assert q["current"] == 119 and g["type"] == "weight" and g["value"]["min"] == 125
+    assert q["current"] == 148 and g["type"] == "weight" and g["value"]["min"] == 125   # 119 from mods (what is searched) + the wraps' own 29 ES
     assert {f["id"] for f in g["filters"]} == {"pseudo.pseudo_total_life", "pseudo.pseudo_total_resistance", "pseudo.pseudo_total_energy_shield"}
     from app.market import tmpl
     assert tmpl("+30% to [Resistances|Fire Resistance]") == "#% to Fire Resistance"
@@ -905,3 +905,30 @@ def test_armour_is_searched_by_its_defences_on_the_testing_sites(client):
     # upgrade cards are told each listing's defences
     s = client.post("/v1/upgrades/score", json={"item": HOOD, "goal": "life", "listings": [{"iid": "a", "base": "Woven Cap", "div": 1, "mods": {"e": ["+130 to maximum Life"]}, "ext": {"ev": 900}}]}).json()["scores"][0]
     assert s["defs"] == {"ev": 900}
+
+
+def test_own_defences_for_items_without_a_search(client):
+    """Uniques aren't searched, so the page asks for their armour / evasion / energy shield on its own."""
+    tiara = {"base": "Sorcerous Tiara", "rarity": "unique", "name": "Some Crown", "quality": 20, "mods": ["+40 to maximum Energy Shield", "100% increased Energy Shield"]}
+    r = client.post("/v1/own", json={"items": [HOOD, BAND, tiara]}).json()["own"]
+    from app.stats import DEFENCES
+    base = DEFENCES["Sorcerous Tiara"][2]
+    assert r[0] == {"ev": 678} and r[1] is None and r[2] == {"es": round((base + 40) * 2 * 1.2)}
+
+
+def test_life_res_es_counts_an_armour_pieces_whole_energy_shield(client):
+    """"Life + Res + ES": a 300 ES coat with more life is no upgrade over a 1500 ES one. The search still goes by
+    the mods' sum (what the trade site's totals hold); the score counts all the energy shield."""
+    coat = {"base": "Sorcerous Tiara", "rarity": "rare", "quality": 20, "imp": [], "mods": ["+60 to maximum Life", "+40 to maximum Energy Shield", "150% increased Energy Shield"]}
+    import app.main as main
+    now = main.upgrades.equipped(coat)
+    assert now["es"] > 100 and now["esp"] == now["es"] and now["all"] == 60 + now["es"] and now["allm"] == 100
+    q = client.post("/v1/upgrades/query", json={"league": "Standard", "item": coat, "goal": "all", "gain": 0.05}).json()
+    assert q["current"] == now["all"] and q["target"] == 105                      # searched by the mods: 100 + 5%
+    lst = lambda iid, life, es: {"iid": iid, "base": "Sorcerous Tiara", "div": 1, "mods": {"e": [f"+{life} to maximum Life"]}, "ext": {"es": es}}
+    low, high = client.post("/v1/upgrades/score", json={"item": coat, "goal": "all", "listings": [lst("a", 120, now["es"] - 150), lst("b", 70, now["es"] + 200)]}).json()["scores"]
+    assert low["gain"] == 60 - 150 and low["diff"]["esp"] == -150                 # +60 life, -150 ES: worse
+    assert high["gain"] == 10 + 200 and high["diff"]["esp"] == 200
+    # a ring has no energy shield of its own: only its mod counts
+    ring = main.upgrades.equipped({"base": "Gold Ring", "rarity": "rare", "mods": ["+60 to maximum Life", "+40 to maximum Energy Shield"]})
+    assert ring["esp"] == 40 and ring["all"] == 100
