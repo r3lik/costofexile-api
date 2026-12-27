@@ -93,7 +93,7 @@ class BatchIn(BaseModel):
 
 
 class ShareIn(BaseModel):
-    payload: str = Field(min_length=16, max_length=12000)
+    payload: str = Field(min_length=16, max_length=24000)   # room for a shared upgrade scan
 
 
 class GraveIn(BaseModel):
