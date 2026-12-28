@@ -40,6 +40,13 @@ PACE = 10.5        # seconds between searches: 30 per 5 minutes is the tightest 
 SNAP = {"Conquerors of Wraeclast": "conquerors-of-wraeclast", "HC Conquerors of Wraeclast": "hc-conquerors-of-wraeclast"}
 
 
+# Keep one session, as a browser does. Without this every answer set a new anonymous session cookie, and the site
+# refused all requests for 10 minutes after about 30 of them (twice, at the 31st and 34th request, with none of its
+# published limits reached). With the cookie kept, 77 requests in 11 minutes went through.
+import http.cookiejar
+urllib.request.install_opener(urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())))
+
+
 class Stop(Exception):
     pass
 
