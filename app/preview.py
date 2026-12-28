@@ -132,7 +132,9 @@ def text(p: dict) -> dict:
 
 
 def page(sid: str, p: dict, base: str, full: bool = False, script_fwd: bool = False) -> str:
-    """full: also say the character in plain text (see text()). On trial: only asked for with ?text=1 for now."""
+    """full: also say the character in plain text (see text()); every share link is served this way.
+    script_fwd: forward people on with a script, which browsers run and page fetchers (AI assistants) don't.
+    ?text=1 turns it off, for a page that stays put."""
     s = summary(p)
     t = None
     if full:
@@ -152,7 +154,7 @@ def page(sid: str, p: dict, base: str, full: bool = False, script_fwd: bool = Fa
     e = lambda x: html.escape(x, quote=True)
     # The text version does not forward: a fetcher that follows the forward lands on the script-drawn character
     # page and reads nothing (Google's AI mode did exactly that).
-    # script_fwd (?text=2, a test): the text plus only the script forward, to learn whether assistants run scripts.
+    # Google's AI mode read the text with the script forward in place, and lost it to the meta refresh.
     fwd = (f'<link rel="canonical" href="{e(base)}/{sid}">' + (f'\n<script>location.replace({json.dumps(target)})</script>' if script_fwd else "") if t else
            f'<meta http-equiv="refresh" content="0;url={e(target)}">\n<link rel="canonical" href="{e(target)}">\n<script>location.replace({json.dumps(target)})</script>')
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">

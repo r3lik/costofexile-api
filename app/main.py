@@ -521,7 +521,7 @@ def preview_link(name: str, req: Request):
     except Exception:
         return RedirectResponse(f"{preview.SITE}/character.html#s={sid}", status_code=302)
     if not png:
-        return HTMLResponse(preview.page(sid, p, PREVIEW_BASE, full=req.query_params.get("text") in ("1", "2"), script_fwd=req.query_params.get("text") == "2"), headers={"Cache-Control": "public, max-age=3600"})
+        return HTMLResponse(preview.page(sid, p, PREVIEW_BASE, full=True, script_fwd=req.query_params.get("text") != "1"), headers={"Cache-Control": "public, max-age=3600"})
     f = CARDS / f"{sid}-v{preview.CARD_V}.png"
     if not f.exists():   # a shared character never changes, so each card is drawn once
         CARDS.mkdir(parents=True, exist_ok=True)

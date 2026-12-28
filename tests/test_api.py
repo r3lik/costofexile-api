@@ -1028,6 +1028,8 @@ def test_share_page_says_the_character_in_plain_text(client):
     packed = base64.urlsafe_b64encode(zlib.compress(json.dumps(p).encode())[2:-4]).decode().rstrip("=")
     sid = client.post("/v1/share", json={"payload": packed}).json()["id"]
     r = client.get(f"/c/{sid}?text=1")
-    assert r.status_code == 200 and "Boots: Dusk Spark" in r.text and "Dusk Spark" not in client.get(f"/c/{sid}").text
+    assert r.status_code == 200 and "Boots: Dusk Spark" in r.text and "location.replace" not in r.text
+    d = client.get(f"/c/{sid}").text                    # the link as shared: the text, and a script forward for people
+    assert "Boots: Dusk Spark" in d and "location.replace" in d and 'http-equiv="refresh"' not in d and 'property="og:image"' in d
     assert "Opening" in preview.page("abcd1234", {"v": 1, "char": {"items": [7, {"mods": 3}], "stats": []}, "px": 5}, "https://s.example")
     assert "Opening" in preview.page("abcd1234", {"v": 1, "char": {"items": [7, {"mods": 3}], "stats": []}, "px": 5}, "https://s.example", full=True)   # odd shapes don't break it
