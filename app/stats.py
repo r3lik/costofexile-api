@@ -254,7 +254,7 @@ def key_max(m: dict) -> float | int | None:
 # Trials that have been promoted: they apply on every site, costofexile.com included. (All six, 2026-12-27, on the
 # owner's say after comparing a character on both sites.) A new trial is added to EXPERIMENTS only and reaches the
 # testing sites alone until its name is added here.
-PROMOTED: frozenset = frozenset({"tight", "widen", "jewel", "fair", "keep", "defs"})
+PROMOTED: frozenset = frozenset({"tight", "widen", "jewel", "fair", "keep", "defs", "agree"})   # agree: 2026-12-27, after 34 test pricings
 EXPERIMENTS: dict[str, str] = {
     "tight": "When the main search matches hundreds of listings, price from a tighter one instead: every searched "
              "mod required, at 90% of its roll or better. In a deep market the main search (may miss one mod, 80% "
