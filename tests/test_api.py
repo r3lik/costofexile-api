@@ -985,3 +985,18 @@ def test_agree_rule_takes_the_first_price_two_listings_share(client):
     assert ask("https://beta.costofexile.com")["agree"] is True and ask("https://costofexile.com")["agree"] is False   # (the tests run with nothing promoted)
     import app.stats as S
     assert "agree" in S.LIVE
+
+
+def test_a_characters_view_count_carries_over_to_its_next_link(client):
+    """Re-pricing or updating a character makes a new link; the count is the character's, not the link's."""
+    mk = lambda n, prev=None: client.post("/v1/share", json={"payload": "eJx" + str(n) * 40, **({"prev": prev} if prev else {})}).json()["id"]
+    a = mk(1)
+    assert client.post(f"/v1/share/{a}/view").json() == {"views": 1}
+    b = mk(2, a)
+    assert b != a and client.get(f"/v1/share/{b}").json()["views"] == 1          # starts where the old link was
+    c = mk(3, b)
+    assert client.post(f"/v1/share/{c}/view").json() == {"views": 2}
+    assert [client.get(f"/v1/share/{i}").json()["views"] for i in (a, b, c)] == [2, 2, 2]
+    other = mk(4)                                                                # no prev: its own count
+    assert client.get(f"/v1/share/{other}").json()["views"] == 0
+    assert client.get(f"/v1/share/{mk(5, 'nothere1')}").json()["views"] == 0     # an unknown prev is ignored

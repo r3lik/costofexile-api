@@ -100,6 +100,7 @@ class OwnIn(BaseModel):
 
 class ShareIn(BaseModel):
     payload: str = Field(min_length=16, max_length=24000)   # room for a shared upgrade scan
+    prev: Optional[str] = Field(default=None, max_length=8)  # the character's link before this one: views carry on
 
 
 class GraveIn(BaseModel):
@@ -412,7 +413,7 @@ def add_price(body: PricesIn, req: Request):
 def add_share(body: ShareIn, req: Request):
     limit(req, 10, 60)
     try:
-        return {"id": shares.add(body.payload)}
+        return {"id": shares.add(body.payload, body.prev)}
     except ValueError:
         raise HTTPException(400, "That doesn't look like a CostofExile character.")
 

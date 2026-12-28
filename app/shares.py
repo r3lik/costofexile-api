@@ -29,12 +29,28 @@ class ShareStore:
             # view counter, added later: a plain number per link
             if "views" not in [r[1] for r in self.db.execute("PRAGMA table_info(shares)")]:
                 self.db.execute("ALTER TABLE shares ADD COLUMN views INTEGER NOT NULL DEFAULT 0")
+            # A character gets a new link whenever its prices or gear change. root = the first link of that
+            # character, so the view count is the character's (all its links together) and doesn't restart at 0.
+            if "root" not in [r[1] for r in self.db.execute("PRAGMA table_info(shares)")]:
+                self.db.execute("ALTER TABLE shares ADD COLUMN root TEXT")
+                self.db.execute("CREATE INDEX IF NOT EXISTS shares_root ON shares (root)")
             self.db.commit()
 
-    def add(self, payload: str) -> str:
+    def _total(self, sid: str) -> int:
+        """Views of every link of the same character as sid (call with the lock held)."""
+        row = self.db.execute("SELECT root FROM shares WHERE id = ?", (sid,)).fetchone()
+        root = (row and row[0]) or sid
+        return self.db.execute("SELECT COALESCE(SUM(views), 0) FROM shares WHERE id = ? OR root = ?", (root, root)).fetchone()[0]
+
+    def add(self, payload: str, prev: str | None = None) -> str:
+        """prev = the link this character had before (its page sends it): the new link joins that one's family."""
         if not PAYLOAD_RE.match(payload):
             raise ValueError("bad payload")
         with self.lock:
+            root = None
+            if prev and ID_RE.match(prev):
+                p = self.db.execute("SELECT id, root FROM shares WHERE id = ?", (prev,)).fetchone()
+                root = p and (p[1] or p[0])
             # the same character shared twice gets the same link
             row = self.db.execute("SELECT id FROM shares WHERE payload = ?", (payload,)).fetchone()
             if row:
@@ -42,7 +58,7 @@ class ShareStore:
             while True:
                 sid = secrets.token_urlsafe(6)  # 8 characters, 48 random bits
                 try:
-                    self.db.execute("INSERT INTO shares (id, payload, day) VALUES (?, ?, ?)", (sid, payload, int(time.time() // 86400)))
+                    self.db.execute("INSERT INTO shares (id, payload, day, root) VALUES (?, ?, ?, ?)", (sid, payload, int(time.time() // 86400), root))
                     self.db.commit()
                     return sid
                 except sqlite3.IntegrityError:
@@ -53,10 +69,11 @@ class ShareStore:
         if not ID_RE.match(sid):
             return None
         with self.lock:
-            row = self.db.execute("SELECT payload, day, views FROM shares WHERE id = ?", (sid,)).fetchone()
+            row = self.db.execute("SELECT payload, day FROM shares WHERE id = ?", (sid,)).fetchone()
+            total = self._total(sid) if row else 0
         if not row or (time.time() // 86400 - row[1]) * 86400 > self.keep:
             return None
-        return row[0], row[2]
+        return row[0], total
 
     def view(self, sid: str) -> int | None:
         """Count one view; returns the new total (None if the link doesn't exist)."""
@@ -66,7 +83,7 @@ class ShareStore:
             self.db.execute("UPDATE shares SET views = views + 1 WHERE id = ?", (sid,))
             self.db.commit()
             row = self.db.execute("SELECT views FROM shares WHERE id = ?", (sid,)).fetchone()
-        return row[0] if row else None
+            return self._total(sid) if row else None
 
     def prune(self) -> None:
         with self.lock:
