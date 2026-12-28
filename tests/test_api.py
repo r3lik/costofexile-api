@@ -1000,3 +1000,29 @@ def test_a_characters_view_count_carries_over_to_its_next_link(client):
     other = mk(4)                                                                # no prev: its own count
     assert client.get(f"/v1/share/{other}").json()["views"] == 0
     assert client.get(f"/v1/share/{mk(5, 'nothere1')}").json()["views"] == 0     # an unknown prev is ignored
+
+
+def test_share_page_says_the_character_in_plain_text(client):
+    """AI assistants fetch a share link without running scripts: the page itself lists the gear, mods and prices."""
+    import base64, json, zlib
+    from app import preview
+    p = {"v": 1, "league": "HC Test", "at": 1798431472697, "total": 12.4, "conf": {"score": 39, "word": "fair", "mix": [37, 6.3, 56.7]},
+         "char": {"name": "Tester", "cls": "Ranger", "asc": "Pathfinder", "level": 60, "stats": {"life": 1775, "es": 360, "res": {"fire": [75, 26]}},
+                  "items": [{"slot": "boots", "name": "Dusk Spark", "base": "Covered Sabatons", "rarity": "rare", "ilvl": 65, "markers": ["fractured", "runes2"],
+                             "rmods": ["+18% to Lightning Resistance"], "mods": ["30% increased Movement Speed", "<script>alert(1)</script>"]},
+                            {"slot": "gloves", "name": "Plaguefinger", "base": "Gauze Wraps", "rarity": "unique", "mods": ["6% increased Attack Speed"]},
+                            {"slot": "ring1", "name": "Bare Ring", "base": "Iron Ring", "rarity": "rare", "mods": []}]},
+         "px": [{"div": 2, "listings": 8, "total": 19, "at": 1798426408731}, None, None], "upx": [None, 0.1369, None]}
+    h = preview.page("abcd1234", p, "https://s.example", full=True)
+    assert "Dusk Spark" not in preview.page("abcd1234", p, "https://s.example")     # on trial: only when asked for
+    for want in ("Level 60 · Pathfinder (Ranger) · HC Test", "Gear value: 12.4 div", "Price confidence overall: fair (39/100)", "Life 1775", "fire 75%",
+                 "Boots: Dusk Spark (rare Covered Sabatons)", "Price: 2.00 div, from a trade search with 19 similar listings on 28 Dec 2026", "has a fractured mod",
+                 "Rune: +18% to Lightning Resistance", "30% increased Movement Speed", "Price: 0.14 div, the market price for this unique", "Ring: Bare Ring", "Price: not priced"):
+        assert want in h, want
+    assert "<script>alert(1)" not in h and "&lt;script&gt;alert(1)" in h           # what the sharer typed is escaped
+    assert h.index("location.replace") < h.index("<body")                          # people are forwarded before any of it shows
+    packed = base64.urlsafe_b64encode(zlib.compress(json.dumps(p).encode())[2:-4]).decode().rstrip("=")
+    sid = client.post("/v1/share", json={"payload": packed}).json()["id"]
+    r = client.get(f"/c/{sid}?text=1")
+    assert r.status_code == 200 and "Boots: Dusk Spark" in r.text and "Dusk Spark" not in client.get(f"/c/{sid}").text
+    assert "Opening" in preview.page("abcd1234", {"v": 1, "char": {"items": [7, {"mods": 3}], "stats": []}, "px": 5}, "https://s.example", full=True)   # odd shapes don't break it

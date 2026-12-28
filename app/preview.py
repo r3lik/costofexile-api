@@ -74,8 +74,72 @@ def summary(p: dict) -> dict:
             "items": len(c.get("items") or []), "died": bool(p.get("died") or c.get("diedInHC"))}
 
 
-def page(sid: str, p: dict, base: str) -> str:
+SLOTS = {"weapon": "Weapon", "offhand": "Off-hand", "helmet": "Helmet", "body": "Body armour", "gloves": "Gloves", "boots": "Boots",
+         "amulet": "Amulet", "belt": "Belt"}
+MARKS = {"corrupted": "corrupted", "fractured": "has a fractured mod", "desecrated": "has a desecrated mod", "sanctified": "sanctified", "mirrored": "mirrored"}
+
+
+def _div(v) -> str:
+    return f"{v:.0f} div" if v >= 100 else f"{v:.1f} div" if v >= 10 else f"{v:.2f} div" if v >= 0.1 else f"{v:.3f} div"
+
+
+def text(p: dict) -> dict:
+    """The shared character in plain words, for readers that don't run the page's scripts (AI assistants above all):
+    {head: [lines], items: [{title, price, lines}]}. Everything here was typed by whoever made the link, so it is
+    clipped, and the caller escapes it."""
+    s, c = summary(p), p["char"]
+    day = lambda ms: datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%-d %b %Y") if isinstance(ms, (int, float)) and ms > 0 else ""
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    head = [" · ".join(x for x in [s["meta"], _clip(c.get("stage") or "", 20), s["league"]] if x)]
+    if s["died"]:
+        head.append("This character died in Hardcore.")
+    if s["value"]:
+        head.append(f"Gear value: {s['value']} (Divine Orbs) at {s['league'] or 'league'} prices" + (f", as priced on {s['when']}" if s["when"] else "") + ".")
+    if s["conf"]:
+        g, f, l = s["conf"]["mix"]
+        head.append(f"Price confidence overall: {s['conf']['word']} ({s['conf']['score']}/100). By share of value: {g:g}% good, {f:g}% fair, {l:g}% low.")
+    st = c.get("stats") if isinstance(c.get("stats"), dict) else {}
+    bits = [f"{k} {int(st[key])}" for key, k in (("life", "Life"), ("es", "Energy Shield"), ("mana", "Mana"), ("spirit", "Spirit")) if num(st.get(key))]
+    res = st.get("res") if isinstance(st.get("res"), dict) else {}
+    rs = [f"{k} {int(res[k][0])}%" for k in ("fire", "cold", "lightning", "chaos") if isinstance(res.get(k), list) and res[k] and num(res[k][0])]
+    if bits or rs:
+        head.append("Stats from the build: " + ", ".join(bits) + ("; resistances " + ", ".join(rs) if rs else "") + ".")
+    px, upx = (p.get("px") if isinstance(p.get("px"), list) else []), (p.get("upx") if isinstance(p.get("upx"), list) else [])
+    items = []
+    for i, it in enumerate((c.get("items") or [])[:60]):
+        if not isinstance(it, dict):
+            continue
+        slot = str(it.get("slot") or "")
+        kind = SLOTS.get(slot) or re.sub(r"\d+$", "", slot).capitalize() or "Item"
+        name, base, rarity = _clip(it.get("name") or "", 80), _clip(it.get("base") or "", 60), _clip(it.get("rarity") or "", 10)
+        title = f"{kind}: {name}" + (f" ({rarity} {base})" if base and base != name else f" ({rarity})" if rarity else "")
+        q, u = (px[i] if i < len(px) else None), (upx[i] if i < len(upx) else None)
+        if isinstance(q, dict) and num(q.get("div")):
+            n = q.get("total") if num(q.get("total")) else q.get("listings")
+            price = _div(q["div"]) + ", from a trade search" + (f" with {int(n)} similar listing{'' if n == 1 else 's'}" if num(n) else "") + (f" on {day(q.get('at'))}" if day(q.get("at")) else "")
+        elif num(u):
+            price = _div(u) + ", the market price for this " + ("unique" if rarity == "unique" else "kind of item")
+        else:
+            price = "not priced"
+        facts = [f"item level {int(it['ilvl'])}" if num(it.get("ilvl")) and it["ilvl"] else "", f"quality {int(it['quality'])}%" if num(it.get("quality")) and it["quality"] else ""]
+        facts += [MARKS[m] for m in (it.get("markers") or []) if isinstance(m, str) and m in MARKS]
+        lines = [", ".join(x for x in facts if x)]
+        for label, key in (("Implicit", "imp"), ("Rune", "rmods")):
+            lines += [f"{label}: {_clip(m, 160)}" for m in (it.get(key) or [])[:6] if isinstance(m, str)]
+        lines += [_clip(m, 160) for m in (it.get("mods") or [])[:16] if isinstance(m, str)]
+        items.append({"title": title, "price": price, "lines": [x for x in lines if x]})
+    return {"head": head, "items": items}
+
+
+def page(sid: str, p: dict, base: str, full: bool = False) -> str:
+    """full: also say the character in plain text (see text()). On trial: only asked for with ?text=1 for now."""
     s = summary(p)
+    t = None
+    if full:
+        try:
+            t = text(p)
+        except Exception:        # a payload shaped in a way text() didn't expect still gets its preview and its forward
+            t = None
     who = " ".join(x for x in [f"Lv {s['level']}" if s["level"] else "", s["cls"]] if x)
     title = who if s["fallback"] and who else f"{s['name']}, {who}" if who else s["name"]
     title += f": {s['value']} of gear" if s["value"] else " on CostofExile"
@@ -100,9 +164,15 @@ def page(sid: str, p: dict, base: str) -> str:
 <meta name="theme-color" content="{'#e24a52' if s['hc'] else '#58c484'}">
 <meta http-equiv="refresh" content="0;url={e(target)}">
 <link rel="canonical" href="{e(target)}">
+<script>location.replace({json.dumps(target)})</script>
 </head><body style="background:#09090b;color:#ecebf0;font-family:Georgia,serif">
 <p>Opening <a style="color:#ecebf0" href="{e(target)}">{e(s['name'])} on CostofExile</a>…</p>
-<script>location.replace({json.dumps(target)})</script></body></html>"""
+{"" if not t else f'''<main>
+<h1>{e(title)}</h1>
+{"".join(f"<p>{e(x)}</p>" + chr(10) for x in t["head"])}<p>A Path of Exile 2 character shared from CostofExile (costofexile.com), which prices a character's gear from the trade market. Prices are estimates from what sellers were asking when the link was made, not sale prices. The full page, with each item's price evidence, is at {e(target)}</p>
+<h2>Gear, {len(t["items"])} items</h2>
+{"".join(f"<section><h3>{e(i['title'])}</h3>{chr(10)}<p>Price: {e(i['price'])}</p>{chr(10)}<ul>" + "".join(f"<li>{e(x)}</li>" for x in i["lines"]) + "</ul></section>" + chr(10) for i in t["items"])}</main>
+'''}</body></html>"""
 
 
 def _font(name: str, size: int, weight: int | None = None) -> ImageFont.FreeTypeFont:
