@@ -150,6 +150,10 @@ def page(sid: str, p: dict, base: str, full: bool = False) -> str:
         desc = "☠ Died in Hardcore · " + desc
     target = f"{SITE}/character.html#s={sid}"
     e = lambda x: html.escape(x, quote=True)
+    # The text version does not forward: a fetcher that follows the forward lands on the script-drawn character
+    # page and reads nothing (Google's AI mode did exactly that).
+    fwd = (f'<link rel="canonical" href="{e(base)}/{sid}?text=1">' if t else
+           f'<meta http-equiv="refresh" content="0;url={e(target)}">\n<link rel="canonical" href="{e(target)}">\n<script>location.replace({json.dumps(target)})</script>')
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>{e(title)} · CostofExile</title>
 <meta name="robots" content="noindex">
@@ -162,11 +166,9 @@ def page(sid: str, p: dict, base: str, full: bool = False) -> str:
 <meta property="og:image:width" content="{W}"><meta property="og:image:height" content="{H}">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="{'#e24a52' if s['hc'] else '#58c484'}">
-<meta http-equiv="refresh" content="0;url={e(target)}">
-<link rel="canonical" href="{e(target)}">
-<script>location.replace({json.dumps(target)})</script>
+{fwd}
 </head><body style="background:#09090b;color:#ecebf0;font-family:Georgia,serif">
-<p>Opening <a style="color:#ecebf0" href="{e(target)}">{e(s['name'])} on CostofExile</a>…</p>
+<p>{"Open" if t else "Opening"} <a style="color:#ecebf0" href="{e(target)}">{e(s['name'])} on CostofExile</a>{"" if t else "…"}</p>
 {"" if not t else f'''<main>
 <h1>{e(title)}</h1>
 {"".join(f"<p>{e(x)}</p>" + chr(10) for x in t["head"])}<p>A Path of Exile 2 character shared from CostofExile (costofexile.com), which prices a character's gear from the trade market. Prices are estimates from what sellers were asking when the link was made, not sale prices. The full page, with each item's price evidence, is at {e(target)}</p>

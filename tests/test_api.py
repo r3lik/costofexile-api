@@ -1020,9 +1020,12 @@ def test_share_page_says_the_character_in_plain_text(client):
                  "Rune: +18% to Lightning Resistance", "30% increased Movement Speed", "Price: 0.14 div, the market price for this unique", "Ring: Bare Ring", "Price: not priced"):
         assert want in h, want
     assert "<script>alert(1)" not in h and "&lt;script&gt;alert(1)" in h           # what the sharer typed is escaped
-    assert h.index("location.replace") < h.index("<body")                          # people are forwarded before any of it shows
+    assert "location.replace" not in h and 'http-equiv="refresh"' not in h          # the text version stays put: a forward loses the reader
+    plain = preview.page("abcd1234", p, "https://s.example")
+    assert plain.index("location.replace") < plain.index("<body") and 'http-equiv="refresh"' in plain
     packed = base64.urlsafe_b64encode(zlib.compress(json.dumps(p).encode())[2:-4]).decode().rstrip("=")
     sid = client.post("/v1/share", json={"payload": packed}).json()["id"]
     r = client.get(f"/c/{sid}?text=1")
     assert r.status_code == 200 and "Boots: Dusk Spark" in r.text and "Dusk Spark" not in client.get(f"/c/{sid}").text
+    assert "Opening" in preview.page("abcd1234", {"v": 1, "char": {"items": [7, {"mods": 3}], "stats": []}, "px": 5}, "https://s.example")
     assert "Opening" in preview.page("abcd1234", {"v": 1, "char": {"items": [7, {"mods": 3}], "stats": []}, "px": 5}, "https://s.example", full=True)   # odd shapes don't break it
