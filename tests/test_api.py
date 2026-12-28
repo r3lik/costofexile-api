@@ -939,7 +939,7 @@ def test_life_res_es_counts_an_armour_pieces_whole_energy_shield(client):
 def test_promoted_trials_apply_on_the_live_site(client):
     """Every trial is promoted (2026-12-27): costofexile.com searches and prices exactly as the testing sites do."""
     import app.stats as S
-    assert S.LIVE == set(S.EXPERIMENTS) == {"tight", "widen", "jewel", "fair", "keep", "defs"}
+    assert S.LIVE == {"tight", "widen", "jewel", "fair", "keep", "defs"} and set(S.EXPERIMENTS) - S.LIVE == {"agree"}
     ask = lambda o, it: client.post("/v1/query", json={"league": "Standard", "item": it}, headers={"Origin": o} if o else {}).json()
     before = ask("https://costofexile.com", HOOD)
     S.PROMOTED = S.LIVE
@@ -947,6 +947,7 @@ def test_promoted_trials_apply_on_the_live_site(client):
     flask = {"base": "Ultimate Life Flask", "rarity": "magic", "mods": []}
     for it in (HOOD, BAND, jewel, flask):
         live, beta, bare = ask("https://costofexile.com", it), ask("https://beta.costofexile.com", it), ask(None, it)
+        beta.pop("agree"), live.pop("agree"), bare.pop("agree")      # the one rule still on trial
         assert live == beta == bare, it["base"]
     live = ask("https://costofexile.com", HOOD)
     assert live != before and live["fair"] is True and live["tight"] and live["key_trial"]
@@ -969,3 +970,17 @@ def test_pobb_in_link_gives_its_build_code(client, monkeypatch):
     assert len(asked) == n
     monkeypatch.setattr(main, "pobb_fetch", lambda pid: (200, "<html>not a code</html>"))
     assert client.get("/v1/pob", params={"u": "pobb.in/abcdefgh"}).status_code == 502
+
+
+def test_agree_rule_takes_the_first_price_two_listings_share(client):
+    """Trial 'agree' (testing sites only): a lone lowball is skipped, and the price is the first one a second listing
+    agrees with, not the median."""
+    from app.cache import cheap_end
+    for prices, fair, agree in (([1, 2, 2, 6, 7, 9, 9, 10], 6.5, 2), ([6, 10, 10, 12, 13, 19, 19, 20, 20, 20], 16, 10),
+                                ([0.4155, 0.6784, 0.6784, 1, 1, 1.3569, 2, 2, 3], 1, 0.6784),
+                                ([0.0346, 1, 6, 9], 3.5, 3.5),            # nothing agrees: the median stands
+                                ([1, 2, 4, 8, 8], 4, 4),                  # never above the median
+                                ([1, 1.2, 6, 9, 10], 1, 1), ([2, 2.5, 3], 2, 2), ([0.1, 1], 0.1, 0.1)):
+        assert cheap_end(prices, True) == fair and cheap_end(prices, "agree") == agree, prices
+    ask = lambda o: client.post("/v1/query", json={"league": "Standard", "item": HOOD}, headers={"Origin": o}).json()
+    assert ask("https://beta.costofexile.com")["agree"] is True and ask("https://costofexile.com")["agree"] is False

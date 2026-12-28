@@ -269,6 +269,9 @@ EXPERIMENTS: dict[str, str] = {
              "123 that shared 2 of 4 started at 2 c.",
     "fair": "The price is the cheapest listing unless that is under half the median of the listings read; then it "
             "is the median. Three listings at 1, 6 and 9 div were priced 1 div, which the owner called a steal.",
+    "agree": "When the cheapest listing is a lone lowball, the price is the first one a second listing agrees with "
+             "(within 1.5x), never above the median. The median alone overshot: matches at 1, 2, 2, 6, 7 and 9 div "
+             "were priced 6.5 with two near-identical items on sale at 2.",
     "defs": "Armour is searched by how much armour, evasion or energy shield it has (85% of the item's or more, as the "
             "trade site lists it at 20% quality), the way weapons are searched by physical DPS; its defence mods drop "
             "out of the mod filters. Before, only the armour type was asked for, so a 1500 energy shield coat was "

@@ -230,8 +230,9 @@ def answer(q: dict, base: str, league: str, tr: frozenset) -> dict:
     key = fingerprint(q["category"] or base, q["matched"])
     # Trial "keep" (see EXPERIMENTS): a flask or charm priced in the last week isn't searched again
     ttl = KEEP_TTL if "keep" in tr and str(q["category"] or "").startswith("flask") else None
+    rule = "agree" if "agree" in tr and "fair" in tr else "fair" in tr     # which price rule reads the stored listings
     out = {"key": key, "key_trial": None, "tight": q["tight"], "tight_from": TIGHT_FROM if q["tight"] else None,
-           "widen_below": None, "widen_max": None, "fair": "fair" in tr, "cached": prices.get(key, league, "fair" in tr, ttl)}
+           "widen_below": None, "widen_max": None, "fair": "fair" in tr, "agree": rule == "agree", "cached": prices.get(key, league, rule, ttl)}
     if tr & RESULT_TRIALS:
         out["key_trial"] = kt = fingerprint(q["category"] or base, q["matched"] + [{"ids": ["try-result"], "value": None}])
         if q.get("widen"):
@@ -240,7 +241,7 @@ def answer(q: dict, base: str, league: str, tr: frozenset) -> dict:
         low = WIDEN_BELOW if q.get("widen") else 0
         high = TIGHT_FROM if q["tight"] else 10 ** 9
         plain = shared and shared.get("total") is not None and low <= shared["total"] < high
-        out["cached"] = prices.get(kt, league, "fair" in tr, ttl) or (shared if plain else None)
+        out["cached"] = prices.get(kt, league, rule, ttl) or (shared if plain else None)
     return out
 
 

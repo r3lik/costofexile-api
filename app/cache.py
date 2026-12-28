@@ -30,7 +30,7 @@ create index if not exists runs_at on runs(at);
 RUNS_DAYS = 30
 
 
-def cheap_end(prices: list[float], fair: bool = False) -> float | None:
+def cheap_end(prices: list[float], fair: bool | str = False) -> float | None:
     """What the item sells for: the cheapest real listing, since that's what a buyer pays and what a seller must
     beat. One suspiciously cheap listing (under 40% of the next one, with 3+ listings) is skipped as bait or a
     mispriced item that's already gone; the helper already drops bait among 6+ listings. Same rule as the site
@@ -43,7 +43,17 @@ def cheap_end(prices: list[float], fair: bool = False) -> float | None:
     if not s:
         return None
     if fair:      # two listings that agree (within WALL of each other) are a market, however far above them the rest sit
-        return s[0] if len(s) < 3 or s[0] >= 0.5 * statistics.median(s) or s[1] <= WALL * s[0] else statistics.median(s)
+        med = statistics.median(s)
+        if len(s) < 3 or s[0] >= 0.5 * med or s[1] <= WALL * s[0]:
+            return s[0]
+        if fair == "agree":
+            # Trial "agree": the cheapest listing is a lone lowball, but the median overshoots (matches at 1, 2, 2,
+            # 6, 7, 9 div gave 6.5 with two near-identical items on sale at 2). Take the first price a second
+            # listing agrees with (within WALL), never above the median.
+            for i in range(1, len(s) - 1):
+                if s[i + 1] <= WALL * s[i]:
+                    return min(s[i], med)
+        return med
     if len(s) >= 3 and s[0] < 0.4 * s[1]:
         s = s[1:]
     return s[0]
@@ -53,7 +63,7 @@ KEEP_TTL = 7 * 86400   # trial "keep": how long a flask's or charm's price stand
 WALL = 1.5   # listings priced within 1.5x of the cheapest real one stand "at the same price"
 
 
-def wall(prices: list[float], fair: bool = False) -> int:
+def wall(prices: list[float], fair: bool | str = False) -> int:
     """How many listings sit at about the cheapest price. One lone cheap listing is a seller's guess; five within
     1.5x of each other is a price the market agrees on."""
     low = cheap_end(prices, fair)
@@ -97,7 +107,7 @@ class PriceCache:
                          ",".join(f"{p:.4f}" for p in top) if ceil is not None else None, ctotal))
         self.db.commit()
 
-    def get(self, key: str, league: str, fair: bool = False, ttl: int | None = None) -> dict | None:
+    def get(self, key: str, league: str, fair: bool | str = False, ttl: int | None = None) -> dict | None:
         """ttl: how old a search may be to count; the usual day unless the caller keeps this kind of item longer."""
         rows = self.db.execute("select prices, at, total, ceil, ctotal from contrib where key=? and league=? and at>? order by at desc",
                                (key, league, time.time() - (ttl or self.ttl))).fetchall()
