@@ -1021,6 +1021,8 @@ def test_share_page_says_the_character_in_plain_text(client):
         assert want in h, want
     assert "<script>alert(1)" not in h and "&lt;script&gt;alert(1)" in h           # what the sharer typed is escaped
     assert "location.replace" not in h and 'http-equiv="refresh"' not in h          # the text version stays put: a forward loses the reader
+    two = preview.page("abcd1234", p, "https://s.example", full=True, script_fwd=True)
+    assert "Boots: Dusk Spark" in two and "location.replace" in two and 'http-equiv="refresh"' not in two
     plain = preview.page("abcd1234", p, "https://s.example")
     assert plain.index("location.replace") < plain.index("<body") and 'http-equiv="refresh"' in plain
     packed = base64.urlsafe_b64encode(zlib.compress(json.dumps(p).encode())[2:-4]).decode().rstrip("=")

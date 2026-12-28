@@ -131,7 +131,7 @@ def text(p: dict) -> dict:
     return {"head": head, "items": items}
 
 
-def page(sid: str, p: dict, base: str, full: bool = False) -> str:
+def page(sid: str, p: dict, base: str, full: bool = False, script_fwd: bool = False) -> str:
     """full: also say the character in plain text (see text()). On trial: only asked for with ?text=1 for now."""
     s = summary(p)
     t = None
@@ -152,7 +152,8 @@ def page(sid: str, p: dict, base: str, full: bool = False) -> str:
     e = lambda x: html.escape(x, quote=True)
     # The text version does not forward: a fetcher that follows the forward lands on the script-drawn character
     # page and reads nothing (Google's AI mode did exactly that).
-    fwd = (f'<link rel="canonical" href="{e(base)}/{sid}?text=1">' if t else
+    # script_fwd (?text=2, a test): the text plus only the script forward, to learn whether assistants run scripts.
+    fwd = (f'<link rel="canonical" href="{e(base)}/{sid}">' + (f'\n<script>location.replace({json.dumps(target)})</script>' if script_fwd else "") if t else
            f'<meta http-equiv="refresh" content="0;url={e(target)}">\n<link rel="canonical" href="{e(target)}">\n<script>location.replace({json.dumps(target)})</script>')
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>{e(title)} · CostofExile</title>
