@@ -164,7 +164,7 @@ def test_link_preview_page_and_card(client):
     page = client.get(f"/c/{sid}")
     assert page.status_code == 200
     assert 'property="og:title" content="Vexmora &lt;b&gt;, Lv 74 Witchhunter: 60.4 div of gear"' in page.text   # escaped
-    assert f'content="https://s.costofexile.com/{sid}.png?v=3"' in page.text
+    assert f'content="https://s.costofexile.com/{sid}.png?v=4"' in page.text
     assert f"character.html#s={sid}" in page.text
     img = client.get(f"/c/{sid}.png")
     assert img.headers["content-type"] == "image/png" and img.content[:8] == b"\x89PNG\r\n\x1a\n"

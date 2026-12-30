@@ -24,7 +24,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 ASSETS = Path(__file__).parent / "assets"
 SITE = "https://costofexile.com"
 W, H = 1200, 630
-CARD_V = 3   # bump when the card layout changes: new image URL (preview caches refetch) and new cache file
+CARD_V = 4   # bump when the card layout changes: new image URL (preview caches refetch) and new cache file
 INK, INK2, INK3 = (236, 235, 240), (169, 168, 182), (111, 110, 124)
 HC, SC, DIV = (226, 74, 82), (88, 196, 132), (232, 200, 112)
 
@@ -62,11 +62,12 @@ def summary(p: dict) -> dict:
     name = _clip(c.get("name") or "", 28)
     # unnamed characters carry the site's fallback name ("Witchhunter · Lv 88"): don't repeat it next to the build
     fallback = not name or bool(re.fullmatch(r".+ · Lv \d+", name))
-    conf = None      # overall price confidence, worked out by the page: {score 0-100, word, mix [good%, fair%, low%]}
+    conf = None      # overall price confidence, worked out by the page: {score 0-100, word, mix [high%, fair%, low%]}
     k = p.get("conf")
     if (isinstance(k, dict) and isinstance(k.get("score"), (int, float)) and 0 <= k["score"] <= 100 and k.get("word") in ("low", "fair", "good", "high")
             and isinstance(k.get("mix"), list) and len(k["mix"]) == 3 and all(isinstance(x, (int, float)) and 0 <= x <= 100 for x in k["mix"])):
-        conf = {"score": int(round(k["score"])), "word": k["word"], "mix": [float(x) for x in k["mix"]]}
+        conf = {"score": int(round(k["score"])), "word": "high" if k["word"] == "good" else k["word"],   # links made before the tiers became high / fair / low say "good"
+                "mix": [float(x) for x in k["mix"]]}
     return {"name": name if not fallback else (cls or "A character"), "fallback": fallback, "conf": conf,
             "meta": " · ".join(b for b in bits if b),
             "level": level, "cls": cls, "base_cls": base_cls,
@@ -97,7 +98,7 @@ def text(p: dict) -> dict:
         head.append(f"Gear value: {s['value']} (Divine Orbs) at {s['league'] or 'league'} prices" + (f", as priced on {s['when']}" if s["when"] else "") + ".")
     if s["conf"]:
         g, f, l = s["conf"]["mix"]
-        head.append(f"Price confidence overall: {s['conf']['word']} ({s['conf']['score']}/100). By share of value: {g:g}% good, {f:g}% fair, {l:g}% low.")
+        head.append(f"Price confidence overall: {s['conf']['word']} ({s['conf']['score']}/100). By share of value: {g:g}% high, {f:g}% fair, {l:g}% low.")
     st = c.get("stats") if isinstance(c.get("stats"), dict) else {}
     bits = [f"{k} {int(st[key])}" for key, k in (("life", "Life"), ("es", "Energy Shield"), ("mana", "Mana"), ("spirit", "Spirit")) if num(st.get(key))]
     res = st.get("res") if isinstance(st.get("res"), dict) else {}
