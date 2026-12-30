@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 import hashlib
+import hmac
 import json
 import math
 import os
@@ -62,7 +63,7 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="CostofExile API", docs_url=None, redoc_url=None, lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
+app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["GET", "POST"], allow_headers=["Content-Type", "Authorization"])
 stats = StatIndex(DATA / "stats.json", UA)
 prices = PriceCache(DATA / "prices.sqlite", ttl=int(float(os.environ.get("COST_TTL_H", "24")) * 3600))
 shares = ShareStore(DATA / "shares.sqlite")
@@ -426,6 +427,43 @@ def get_share(sid: str, req: Request, resp: Response):
         raise HTTPException(404, "This share link doesn't exist or has expired.")
     resp.headers["Cache-Control"] = "no-store"  # the view count changes
     return {"payload": hit[0], "views": hit[1]}
+
+
+# The operator's view of what is being imported. Off unless COST_ADMIN_SHA256 is set (the SHA-256 of a long random
+# token; the token itself is never on the server). Character names are left out: class, level, league, value and
+# how much got priced are what shows whether pricing works. The id opens the character, for chasing one bug.
+ADMIN_SHA = os.environ.get("COST_ADMIN_SHA256", "").strip().lower()
+
+
+def admin(req: Request) -> None:
+    got = req.headers.get("authorization", "")
+    tok = got[7:].strip() if got.lower().startswith("bearer ") else ""
+    if not ADMIN_SHA or not tok or not hmac.compare_digest(hashlib.sha256(tok.encode()).hexdigest(), ADMIN_SHA):
+        raise HTTPException(404, "Not Found")   # the same answer as a path that doesn't exist
+
+
+@app.get("/v1/admin/recent")
+def admin_recent(req: Request, resp: Response, days: int = 7):
+    limit(req, 20, 60)
+    admin(req)
+    resp.headers["Cache-Control"] = "no-store"
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    rows, by_day, by_league = [], {}, {}
+    for sid, payload, day, links, views in shares.recent(max(1, min(days, 90))):
+        try:
+            p = preview.decode(payload)
+            s, items = preview.summary(p), [i for i in (p["char"].get("items") or []) if isinstance(i, dict)]
+        except Exception:
+            continue
+        px, upx = (p.get("px") if isinstance(p.get("px"), list) else []), (p.get("upx") if isinstance(p.get("upx"), list) else [])
+        priced = sum(1 for i in range(len(items)) if (i < len(px) and isinstance(px[i], dict) and num(px[i].get("div"))) or (i < len(upx) and num(upx[i])))
+        date = time.strftime("%Y-%m-%d", time.gmtime(day * 86400))
+        rows.append({"id": sid, "day": date, "cls": s["cls"], "base": s["base_cls"], "level": s["level"], "league": s["league"],
+                     "total": p.get("total") if num(p.get("total")) else None, "conf": s["conf"] and {"word": s["conf"]["word"], "score": s["conf"]["score"]},
+                     "items": len(items), "priced": priced, "died": s["died"], "links": links, "views": views})
+        by_day[date] = by_day.get(date, 0) + 1
+        by_league[s["league"] or "?"] = by_league.get(s["league"] or "?", 0) + 1
+    return {"days": days, "characters": len(rows), "by_day": by_day, "by_league": by_league, "rows": rows[:500]}
 
 
 SEEN: dict[str, float] = {}  # salted visitor hash + link id -> when we last counted them (memory only)

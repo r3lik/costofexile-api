@@ -85,6 +85,22 @@ class ShareStore:
             row = self.db.execute("SELECT views FROM shares WHERE id = ?", (sid,)).fetchone()
             return self._total(sid) if row else None
 
+    def recent(self, days: int = 7, cap: int = 3000) -> list[tuple[str, str, int, int, int]]:
+        """The newest link of each character made in the last `days` days, newest first:
+        (id, payload, day, links of that character in the window, views of those links)."""
+        since = int(time.time() // 86400) - max(0, days - 1)
+        with self.lock:
+            rows = self.db.execute("SELECT id, payload, day, views, root FROM shares WHERE day >= ? ORDER BY rowid DESC LIMIT ?", (since, cap)).fetchall()
+        out: dict[str, list] = {}
+        for sid, payload, day, views, root in rows:
+            fam = root or sid
+            if fam in out:
+                out[fam][3] += 1
+                out[fam][4] += views
+            else:
+                out[fam] = [sid, payload, day, 1, views]
+        return [tuple(v) for v in out.values()]
+
     def prune(self) -> None:
         with self.lock:
             self.db.execute("DELETE FROM shares WHERE day < ?", (int((time.time() - self.keep) // 86400),))

@@ -1033,3 +1033,29 @@ def test_share_page_says_the_character_in_plain_text(client):
     assert "Boots: Dusk Spark" in d and "location.replace" in d and 'http-equiv="refresh"' not in d and 'property="og:image"' in d
     assert "Opening" in preview.page("abcd1234", {"v": 1, "char": {"items": [7, {"mods": 3}], "stats": []}, "px": 5}, "https://s.example")
     assert "Opening" in preview.page("abcd1234", {"v": 1, "char": {"items": [7, {"mods": 3}], "stats": []}, "px": 5}, "https://s.example", full=True)   # odd shapes don't break it
+
+
+def _pack(obj):
+    import base64, zlib
+    c = zlib.compressobj(9, zlib.DEFLATED, -15)
+    return base64.urlsafe_b64encode(c.compress(json.dumps(obj).encode()) + c.flush()).decode().rstrip("=")
+
+
+def test_admin_recent_needs_the_token_and_leaves_names_out(client, monkeypatch):
+    import hashlib
+    import app.main as main
+    char = {"name": "SecretName", "cls": "Mercenary", "asc": "Witchhunter", "level": 88,
+            "items": [{"slot": "ring1", "base": "Sapphire Ring", "rarity": "rare"}, {"slot": "belt", "base": "Heavy Belt", "rarity": "unique"}, {"slot": "boots", "base": "Boots", "rarity": "rare"}]}
+    first = client.post("/v1/share", json={"payload": _pack({"v": 1, "char": char, "league": "Conquerors of Wraeclast", "total": 1.5, "px": [{"div": 1}], "upx": [None, 0.5]})}).json()["id"]
+    later = client.post("/v1/share", json={"prev": first, "payload": _pack({"v": 1, "char": char, "league": "Conquerors of Wraeclast", "total": 2.5, "px": [{"div": 2}], "upx": [None, 0.5]})}).json()["id"]
+    # switched off (no hash configured): the path answers like one that doesn't exist, token or not
+    assert client.get("/v1/admin/recent", headers={"Authorization": "Bearer anything"}).status_code == 404
+    monkeypatch.setattr(main, "ADMIN_SHA", hashlib.sha256(b"right-token").hexdigest())
+    assert client.get("/v1/admin/recent").status_code == 404
+    assert client.get("/v1/admin/recent", headers={"Authorization": "Bearer wrong"}).status_code == 404
+    r = client.get("/v1/admin/recent", headers={"Authorization": "Bearer right-token"})
+    assert r.status_code == 200 and "SecretName" not in r.text
+    d = r.json()
+    assert d["characters"] == 1 and d["by_league"] == {"Conquerors of Wraeclast": 1}       # two links, one character
+    row = d["rows"][0]
+    assert (row["id"], row["cls"], row["level"], row["total"], row["items"], row["priced"], row["links"]) == (later, "Witchhunter", 88, 2.5, 3, 2, 2)
