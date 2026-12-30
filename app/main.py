@@ -449,7 +449,8 @@ def admin_recent(req: Request, resp: Response, days: int = 7):
     resp.headers["Cache-Control"] = "no-store"
     num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
     rows, by_day, by_league = [], {}, {}
-    for sid, payload, day, links, views in shares.recent(max(1, min(days, 90))):
+    found, characters = shares.recent(max(1, min(days, 365)))   # links are kept a year
+    for sid, payload, day, links, views in found:
         try:
             p = preview.decode(payload)
             s, items = preview.summary(p), [i for i in (p["char"].get("items") or []) if isinstance(i, dict)]
@@ -463,7 +464,7 @@ def admin_recent(req: Request, resp: Response, days: int = 7):
                      "items": len(items), "priced": priced, "died": s["died"], "links": links, "views": views})
         by_day[date] = by_day.get(date, 0) + 1
         by_league[s["league"] or "?"] = by_league.get(s["league"] or "?", 0) + 1
-    return {"days": days, "characters": len(rows), "by_day": by_day, "by_league": by_league, "rows": rows[:500]}
+    return {"days": days, "characters": characters, "shown": len(rows), "by_day": by_day, "by_league": by_league, "rows": rows}
 
 
 SEEN: dict[str, float] = {}  # salted visitor hash + link id -> when we last counted them (memory only)

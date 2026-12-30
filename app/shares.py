@@ -85,21 +85,25 @@ class ShareStore:
             row = self.db.execute("SELECT views FROM shares WHERE id = ?", (sid,)).fetchone()
             return self._total(sid) if row else None
 
-    def recent(self, days: int = 7, cap: int = 3000) -> list[tuple[str, str, int, int, int]]:
+    def recent(self, days: int = 7, cap: int = 5000) -> tuple[list[tuple[str, str, int, int, int]], int]:
         """The newest link of each character made in the last `days` days, newest first:
-        (id, payload, day, links of that character in the window, views of those links)."""
+        ([(id, payload, day, links of that character in the window, views of those links)], characters in all).
+        Every link in the window is counted (ids only, which is cheap); payloads are read for the newest `cap`
+        characters only, since each one is about 3 KB and takes about a millisecond to unpack."""
         since = int(time.time() // 86400) - max(0, days - 1)
         with self.lock:
-            rows = self.db.execute("SELECT id, payload, day, views, root FROM shares WHERE day >= ? ORDER BY rowid DESC LIMIT ?", (since, cap)).fetchall()
-        out: dict[str, list] = {}
-        for sid, payload, day, views, root in rows:
-            fam = root or sid
-            if fam in out:
-                out[fam][3] += 1
-                out[fam][4] += views
-            else:
-                out[fam] = [sid, payload, day, 1, views]
-        return [tuple(v) for v in out.values()]
+            fams: dict[str, list] = {}
+            for sid, day, views, root in self.db.execute("SELECT id, day, views, root FROM shares WHERE day >= ? ORDER BY rowid DESC", (since,)):
+                f = fams.setdefault(root or sid, [sid, day, 0, 0])
+                f[2] += 1
+                f[3] += views
+            top = list(fams.values())[:cap]
+            out = []
+            for sid, day, links, views in top:
+                row = self.db.execute("SELECT payload FROM shares WHERE id = ?", (sid,)).fetchone()
+                if row:
+                    out.append((sid, row[0], day, links, views))
+        return out, len(fams)
 
     def prune(self) -> None:
         with self.lock:

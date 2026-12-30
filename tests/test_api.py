@@ -1056,6 +1056,7 @@ def test_admin_recent_needs_the_token_and_leaves_names_out(client, monkeypatch):
     r = client.get("/v1/admin/recent", headers={"Authorization": "Bearer right-token"})
     assert r.status_code == 200 and "SecretName" not in r.text
     d = r.json()
+    assert d["shown"] == 1
     assert d["characters"] == 1 and d["by_league"] == {"Conquerors of Wraeclast": 1}       # two links, one character
     row = d["rows"][0]
     assert (row["id"], row["cls"], row["level"], row["total"], row["items"], row["priced"], row["links"]) == (later, "Witchhunter", 88, 2.5, 3, 2, 2)
