@@ -281,6 +281,7 @@ EXPERIMENTS: dict[str, str] = {
             "trade site's search limit made that character take 2 min 41 s.",
 }
 TIGHT_ROLL = 0.9     # the tight search: each mod at 90% of its roll or better...
+MID_BELOW = 8        # the tight search found fewer than this: try the middle one (every mod, at the main search's rolls)
 TIGHT_FROM = 300     # ...used when the main search matched at least this many listings
 TIGHT_DPS = 0.93     # weapons: 93% of the physical DPS
 WIDEN_BELOW = 8      # trial "widen": the wider search is tried when the main one matched fewer than this...
@@ -494,6 +495,11 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
         if eqf(TIGHT_DPS):
             tfilt["equipment_filters"] = {"filters": eqf(TIGHT_DPS)}
         tight = {"query": {**base, "filters": tfilt, "stats": tstats}, "sort": {"price": "asc"}}
+    # The step between the main search and the tight one: every searched mod required, at the main search's rolls.
+    # The tight search alone was all or nothing: a ring whose main search matched 361 listings matched 3 tight ones,
+    # asking 3, 15 and 30 div, and was priced 15 div. The helper (1.0.6+) tries this when the tight search finds
+    # fewer than MID_BELOW. None when the main search already requires every mod.
+    mid = search(0, 0.85) if tight and n >= 3 else None
     # Wider search when the main one finds fewer than 3: the two strongest mods ("anchors", e.g. life and total
     # resistance on armour) are required and any one of the rest. "About half of the mods" let 748 helmets with
     # two evasion rolls and mana match a 91% res / 120 life helmet, all priced at 1c. Weapons: 75% of the DPS.
@@ -563,5 +569,5 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
         shown.insert(0, {"text": f"Level requirement {req_max} or lower", "min": None, "pseudo": False, "level": False, "req": True})
     if jewel_all:     # a different search: its prices get their own key
         keyed.append({"ids": ["all-mods"], "value": None, "line": "all mods"})
-    return {"strict": strict, "loose": loose, "widest": widest, "ceil": ceil, "tight": tight, "widen": wide_step, "own": own, "matched": keyed, "unmatched": unmatched,
+    return {"strict": strict, "loose": loose, "widest": widest, "ceil": ceil, "tight": tight, "mid": mid, "widen": wide_step, "own": own, "matched": keyed, "unmatched": unmatched,
             "category": cat, "filters": shown}

@@ -53,6 +53,11 @@ def cheap_end(prices: list[float], fair: bool | str = False) -> float | None:
             for i in range(1, len(s) - 1):
                 if s[i + 1] <= WALL * s[i]:
                     return min(s[i], med)
+            if len(s) < 5:
+                # A handful of asks that don't agree is not a market, so there is no "rest" for the cheapest to be
+                # a lowball against: three rings at 3, 15 and 30 div were priced 15. The cheapest ask stands,
+                # unless it is under a tenth of the next (3 c beside 1 div is bait at any count).
+                return s[1] if s[0] < 0.1 * s[1] else s[0]
         return med
     if len(s) >= 3 and s[0] < 0.4 * s[1]:
         s = s[1:]
@@ -109,6 +114,7 @@ class PriceCache:
 
     def get(self, key: str, league: str, fair: bool | str = False, ttl: int | None = None) -> dict | None:
         """ttl: how old a search may be to count; the usual day unless the caller keeps this kind of item longer."""
+        run = self.db.execute("select mode from runs where key=? and league=? and mode is not null order by at desc limit 1", (key, league)).fetchone()
         rows = self.db.execute("select prices, at, total, ceil, ctotal from contrib where key=? and league=? and at>? order by at desc",
                                (key, league, time.time() - (ttl or self.ttl))).fetchall()
         if not rows:
@@ -121,7 +127,8 @@ class PriceCache:
                "spread": (max(per) - min(per)) / statistics.median(per) if len(per) > 1 else None,
                "updated": max(r[1] for r in rows),
                # the newest search's evidence, for the confidence rating
-               "wall": wall(lists[0], fair), "seen": len(lists[0]), "total": next((r[2] for r in rows if r[2] is not None), None)}
+               "wall": wall(lists[0], fair), "seen": len(lists[0]), "total": next((r[2] for r in rows if r[2] is not None), None),
+               "mode": run[0] if run else None}    # which search the newest price came from: the page links to that one
         tops = [(cheap_end([float(x) for x in r[3].split(",")]) if r[3] else None, r[4]) for r in rows if r[3] is not None]
         if tops:    # someone ran the "as good as yours" search: its cheapest listing (None = nothing that good is listed)
             found = [t for t, _ in tops if t is not None]

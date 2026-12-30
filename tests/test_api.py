@@ -977,7 +977,7 @@ def test_agree_rule_takes_the_first_price_two_listings_share(client):
     from app.cache import cheap_end
     for prices, fair, agree in (([1, 2, 2, 6, 7, 9, 9, 10], 6.5, 2), ([6, 10, 10, 12, 13, 19, 19, 20, 20, 20], 16, 10),
                                 ([0.4155, 0.6784, 0.6784, 1, 1, 1.3569, 2, 2, 3], 1, 0.6784),
-                                ([0.0346, 1, 6, 9], 3.5, 3.5),            # nothing agrees: the median stands
+                                ([0.0346, 1, 6, 9], 3.5, 3.5),            # 6 and 9 agree, but never above the median
                                 ([1, 2, 4, 8, 8], 4, 4),                  # never above the median
                                 ([1, 1.2, 6, 9, 10], 1, 1), ([2, 2.5, 3], 2, 2), ([0.1, 1], 0.1, 0.1)):
         assert cheap_end(prices, True) == fair and cheap_end(prices, "agree") == agree, prices
@@ -1060,3 +1060,30 @@ def test_admin_recent_needs_the_token_and_leaves_names_out(client, monkeypatch):
     assert d["characters"] == 1 and d["by_league"] == {"Conquerors of Wraeclast": 1}       # two links, one character
     row = d["rows"][0]
     assert (row["id"], row["cls"], row["level"], row["total"], row["items"], row["priced"], row["links"]) == (later, "Witchhunter", 88, 2.5, 3, 2, 2)
+
+
+def test_a_handful_of_asks_that_disagree_is_priced_at_the_cheapest():
+    from app.cache import cheap_end, wall
+    assert cheap_end([3, 15, 30], "agree") == 3          # the ring: three tight matches, priced 15 div before
+    assert cheap_end([1, 6, 20], "agree") == 1           # the jewel
+    assert cheap_end([1, 10, 11, 40], "agree") == 10     # two that agree still beat a lone lowball
+    assert cheap_end([1, 2, 2, 6, 7, 9], "agree") == 2   # unchanged
+    assert cheap_end([0.03, 1, 6, 20], "agree") == 1      # 3 c beside 1 div is bait at any count
+    assert cheap_end([1, 10, 20, 40, 80], "agree") == 20  # five or more: a lone lowball under a real spread is still skipped
+    assert wall([3, 15, 30], "agree") == 1
+
+
+def test_middle_search_between_main_and_tight(client, monkeypatch):
+    import app.stats as S
+    monkeypatch.setitem(S.EXPERIMENTS, "tight", "example trial")
+    ring = {"base": "Amethyst Ring", "rarity": "rare", "mods": ["Adds 8 to 14 Physical Damage to Attacks", "+85 to maximum Life",
+            "18% increased Rarity of Items found", "+18 to Intelligence", "+23% to Cold Resistance", "+12% to Lightning Resistance"]}
+    a = client.post("/v1/query", json={"league": "Standard", "item": ring}, headers={"Origin": "https://beta.costofexile.com"}).json()
+    if a["tight"]:
+        s, m = a["strict"]["query"]["stats"][-1], (a["mid"] or a["strict"])["query"]["stats"][-1]
+        assert m["filters"] == s["filters"]                                          # the main search's mods and rolls...
+        if a["mid"]:
+            assert a["mid_below"] == 8 and m["value"]["min"] == len(m["filters"]) == s["value"]["min"] + 1   # ...none may be missing
+    # a price says which search it came from, so the page can link to that search
+    client.post("/v1/prices", json={"key": a["key"], "league": "Standard", "prices": [1, 1.2, 1.3], "total": 20, "mode": "mid", "first": 400})
+    assert client.post("/v1/query", json={"league": "Standard", "item": ring}).json()["cached"]["mode"] == "mid"

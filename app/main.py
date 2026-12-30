@@ -46,7 +46,7 @@ from .history import PriceHistory
 from .graveyard import Graveyard
 from .shares import ShareStore
 from . import preview
-from .stats import CATEGORIES, TIGHT_FROM, WIDEN_BELOW, WIDEN_MAX, StatIndex, build_query, own_defences
+from .stats import CATEGORIES, MID_BELOW, TIGHT_FROM, WIDEN_BELOW, WIDEN_MAX, StatIndex, build_query, own_defences
 from .market import Market
 from . import upgrades
 
@@ -120,7 +120,7 @@ class PricesIn(BaseModel):
     total: Optional[int] = Field(default=None, ge=0, le=1_000_000)         # how many listings the search matched
     ceil: Optional[list[float]] = Field(default=None, max_length=40)       # the "as good as yours" search's prices
     ctotal: Optional[int] = Field(default=None, ge=0, le=1_000_000)
-    mode: Optional[str] = Field(default=None, pattern=r"^(strict|tight|loose|widest)$")   # which search decided the price
+    mode: Optional[str] = Field(default=None, pattern=r"^(strict|tight|mid|loose|widest)$")   # which search decided the price
     first: Optional[int] = Field(default=None, ge=0, le=1_000_000)         # how many the main search matched
     trial: Optional[bool] = None                                           # a trial rule decided this price
     cat: Optional[str] = Field(default=None, pattern=r"^[a-z]+(\.[a-z0-9]+)?$", max_length=40)   # item category, for the report
@@ -234,6 +234,7 @@ def answer(q: dict, base: str, league: str, tr: frozenset) -> dict:
     ttl = KEEP_TTL if "keep" in tr and str(q["category"] or "").startswith("flask") else None
     rule = "agree" if "agree" in tr and "fair" in tr else "fair" in tr     # which price rule reads the stored listings
     out = {"key": key, "key_trial": None, "tight": q["tight"], "tight_from": TIGHT_FROM if q["tight"] else None,
+           "mid": q.get("mid"), "mid_below": MID_BELOW if q.get("mid") else None,
            "widen_below": None, "widen_max": None, "fair": "fair" in tr, "agree": rule == "agree", "cached": prices.get(key, league, rule, ttl)}
     if tr & RESULT_TRIALS:
         out["key_trial"] = kt = fingerprint(q["category"] or base, q["matched"] + [{"ids": ["try-result"], "value": None}])
