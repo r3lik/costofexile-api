@@ -179,6 +179,8 @@ def test_link_preview_page_and_card(client):
     card = Image.open(io.BytesIO(client.get(f"/c/{s2}.png").content)).convert("RGB")
     assert card.size == (1200, 630) and card.getpixel((1120, 108)) == (226, 74, 82) and card.getpixel((755, 108)) == (88, 196, 132)   # the bar: mostly red, green at its left
     assert Image.open(io.BytesIO(img.content)).convert("RGB").getpixel((1120, 108)) != (226, 74, 82)
+    top = client.post("/v1/share", json={"payload": _packed({**p, "conf": {"score": 82, "word": "very high", "mix": [90, 10, 0]}})}).json()["id"]
+    assert "price confidence very high (82/100)" in client.get(f"/c/{top}").text and client.get(f"/c/{top}.png").status_code == 200   # the four-bar word
     bad = client.post("/v1/share", json={"payload": _packed({**p, "conf": {"score": "x", "word": "<b>", "mix": [1]}})}).json()["id"]
     assert "price confidence" not in client.get(f"/c/{bad}").text and client.get(f"/c/{bad}.png").status_code == 200
 

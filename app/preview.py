@@ -64,7 +64,7 @@ def summary(p: dict) -> dict:
     fallback = not name or bool(re.fullmatch(r".+ · Lv \d+", name))
     conf = None      # overall price confidence, worked out by the page: {score 0-100, word, mix [high%, fair%, low%]}
     k = p.get("conf")
-    if (isinstance(k, dict) and isinstance(k.get("score"), (int, float)) and 0 <= k["score"] <= 100 and k.get("word") in ("low", "fair", "good", "high")
+    if (isinstance(k, dict) and isinstance(k.get("score"), (int, float)) and 0 <= k["score"] <= 100 and k.get("word") in ("low", "fair", "good", "high", "very high")
             and isinstance(k.get("mix"), list) and len(k["mix"]) == 3 and all(isinstance(x, (int, float)) and 0 <= x <= 100 for x in k["mix"])):
         conf = {"score": int(round(k["score"])), "word": "high" if k["word"] == "good" else k["word"],   # links made before the tiers became high / fair / low say "good"
                 "mix": [float(x) for x in k["mix"]]}
@@ -261,7 +261,7 @@ def card(p: dict) -> bytes:
     if s["conf"]:    # price confidence, top right: the word and score, over a bar of the value that is good / fair / low
         k, cw = s["conf"], 380
         cx = x + max_w - cw
-        col = {"low": HC, "fair": DIV, "good": SC, "high": SC}[k["word"]]
+        col = {"low": HC, "fair": DIV, "good": SC, "high": SC, "very high": SC}[k["word"]]
         d.text((cx, 70), "PRICE CONFIDENCE", font=f_f, fill=INK3)
         lab = f"{k['word'].upper()} {k['score']}/100"
         d.text((cx + cw - d.textlength(lab, font=f_f), 70), lab, font=f_f, fill=col)
