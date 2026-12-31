@@ -68,6 +68,10 @@ KEY_MODS = {"#% increased Movement Speed", "# to Spirit", "#% increased Spirit"}
 TWINK_BELOW = 70   # level requirement under which searches only compare items wearable at that level
 
 
+CHARM_RE = re.compile(r"(?i)^(?:fractured: |desecrated: )?(?:has |\+)?(\d+) charm slots?(?: \(global\))?$")
+CHARM_STATS = {"Has # Charm Slot", "# Charm Slot (Global)"}     # the belt's implicit, and the "+1 Charm Slot" mod
+
+
 def is_key(m: dict) -> bool:
     line = re.sub(r"^(?:Fractured|Desecrated):\s*", "", m["line"])   # a desecrated "+33 to Spirit" is still spirit
     return bool(LEVEL_RE.search(line)) or template(line)[0] in KEY_MODS
@@ -279,6 +283,9 @@ EXPERIMENTS: dict[str, str] = {
     "chaos": "An item with chaos resistance is only compared with items that have it: the total is required in every "
              "search (at the usual 80% of the roll, no upper limit), where it used to be one of the mods a listing "
              "could miss. A belt with 22% chaos resistance was priced from belts without any.",
+    "charms": "A belt with 2 or more charm slots is only compared with belts that have at least as many, in every "
+              "search: the implicit and any '+1 Charm Slot' mod are added up. Charm slots make or break a belt, and "
+              "they were not searched at all.",
     "keep": "A flask or charm that anyone priced in the last 7 days keeps that price instead of being searched again "
             "(other items: 1 day). They were 5 of 14 searches on a character and 14 c of its 32 div, and the "
             "trade site's search limit made that character take 2 min 41 s.",
@@ -339,6 +346,19 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
             matched.remove(m)
         elif len(nums) == 1:
             merged[t] = m
+    # Trial "charms" (see EXPERIMENTS): a belt's charm slots, from its implicit ("Has 2 Charm Slots") and a
+    # "+1 Charm Slot" mod, required as a total in every search. From 2 up: every belt has one.
+    charm = None
+    if "charms" in trying and CATEGORIES.get(item["base"]) == "accessory.belt":
+        own = [m for m in matched if CHARM_RE.match(m["line"])]
+        loose_ = [l for l in unmatched if CHARM_RE.match(str(l))]
+        slots = sum(int(CHARM_RE.match(str(l)).group(1)) for l in [l for l in item.get("imp") or [] if CHARM_RE.match(str(l))] + [m["line"] for m in own] + loose_)
+        ids = [i for k, by in index.by_kind.items() if k != "pseudo" for t, v in by.items() if t in CHARM_STATS for i in v]
+        if slots >= 2 and ids:
+            matched = [m for m in matched if m not in own]
+            unmatched = [l for l in unmatched if l not in loose_]
+            charm = {"slots": slots, "group": {"type": "weight", "value": {"min": slots},
+                                               "filters": [{"id": i, "value": {"weight": 1}, "disabled": False} for i in dict.fromkeys(ids)]}}
     # Weapons: their value is mostly damage, which depends on the base AND the damage mods. Searching physical DPS
     # (the trade site's own filter) covers both, so a top-tier base isn't compared with a cheap one, and the damage
     # mods drop out of the mod filters.
@@ -431,6 +451,8 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     req = []
     for m in need:
         req.append({"type": "and", "filters": capped(m)} if len(m["ids"]) == 1 else {"type": "count", "value": {"min": 1}, "filters": capped(m)})
+    if charm:
+        req.append(charm["group"])
     pool = [f for m in opt for f in one(m)]
     n = len(opt)
     cat = CATEGORIES.get(item["base"])
@@ -486,7 +508,9 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     cfilt = {**base["filters"]}
     if eqf(1.0):
         cfilt["equipment_filters"] = {"filters": eqf(1.0)}
-    ceil = {"query": {**base, "filters": cfilt, "stats": cstats}, "sort": {"price": "asc"}} if picked or pdps or defs else None
+    if charm:
+        cstats.append(charm["group"])
+    ceil = {"query": {**base, "filters": cfilt, "stats": cstats}, "sort": {"price": "asc"}} if picked or pdps or defs or charm else None
     # Trial "tight" (see EXPERIMENTS): between the main search and "as good as yours". Key mods keep their cap.
     tight = None
     if "tight" in trying and (picked or pdps or defs):
@@ -499,6 +523,8 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
             return {"value": v}
         tstats = [{"type": "and", "filters": [{"id": m["ids"][0], **tval(m), "disabled": False}]} if len(m["ids"]) == 1
                   else {"type": "count", "value": {"min": 1}, "filters": [{"id": i, **tval(m), "disabled": False} for i in m["ids"]]} for m in picked]
+        if charm:
+            tstats.append(charm["group"])
         tfilt = {**base["filters"]}
         if eqf(TIGHT_DPS):
             tfilt["equipment_filters"] = {"filters": eqf(TIGHT_DPS)}
@@ -575,6 +601,9 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     if req_max:   # ... and the level cap (5-level steps), so twink prices aren't shared with endgame ones
         keyed.append({"ids": ["req"], "value": req_max // 5 * 5, "line": "req"})
         shown.insert(0, {"text": f"Level requirement {req_max} or lower", "min": None, "pseudo": False, "level": False, "req": True})
+    if charm:         # ... and its charm slots
+        keyed.append({"ids": ["charm-slots"], "value": charm["slots"], "line": "charm slots"})
+        shown.insert(0, {"text": f"{charm['slots']} Charm Slots or more", "min": charm["slots"], "pseudo": False, "level": False, "key": True, "charms": True})
     if must:          # a different search: its prices get their own key
         keyed.append({"ids": ["need-chaos"], "value": None, "line": "chaos required"})
     if jewel_all:     # a different search: its prices get their own key

@@ -945,7 +945,7 @@ def test_life_res_es_counts_an_armour_pieces_whole_energy_shield(client):
 def test_promoted_trials_apply_on_the_live_site(client):
     """Every trial is promoted (2026-12-27): costofexile.com searches and prices exactly as the testing sites do."""
     import app.stats as S
-    assert S.LIVE == set(S.EXPERIMENTS) == {"tight", "widen", "jewel", "fair", "keep", "defs", "agree", "chaos"}   # chaos: promoted 2026-12-31
+    assert S.LIVE == set(S.EXPERIMENTS) - {"charms"} == {"tight", "widen", "jewel", "fair", "keep", "defs", "agree", "chaos"}   # chaos: promoted 2026-12-31; charms: on trial
     ask = lambda o, it: client.post("/v1/query", json={"league": "Standard", "item": it}, headers={"Origin": o} if o else {}).json()
     before = ask("https://costofexile.com", HOOD)
     S.PROMOTED = S.LIVE
@@ -1123,3 +1123,33 @@ def test_chaos_resistance_is_required_in_every_search_on_trial():
     assert q["matched"] != live["matched"]                                          # its prices get their own key
     plain = {**belt, "mods": belt["mods"][1:]}                                      # no chaos resistance: nothing changes
     assert build_query(plain, ix, trying=frozenset({"chaos"})) == build_query(plain, ix)
+
+
+def test_a_belt_is_compared_with_belts_that_have_as_many_charm_slots_on_trial():
+    """Charm slots make or break a belt and were not searched at all. Trial "charms": from 2 slots up, the total
+    (implicit plus a "+1 Charm Slot" mod) is required in every search."""
+    from app.stats import StatIndex, build_query
+    ix = StatIndex(Path("/nonexistent"), "t")
+    ix._build({"result": [{"id": "explicit", "entries": [
+        {"id": "explicit.slot", "text": "# Charm Slot (Global)", "type": "explicit"},
+        {"id": "explicit.life", "text": "# to maximum Life", "type": "explicit"},
+        {"id": "explicit.fire", "text": "#% to Fire Resistance", "type": "explicit"},
+        {"id": "explicit.str", "text": "# to Strength", "type": "explicit"},
+        {"id": "explicit.flask", "text": "#% increased Flask Life Recovery rate", "type": "explicit"}]},
+        {"id": "implicit", "entries": [{"id": "implicit.slots", "text": "Has # Charm Slot", "type": "implicit"}]}]})
+    mods = ["+166 to maximum Life", "20% increased Flask Life Recovery rate", "+33 to Strength", "+24% to Fire Resistance"]
+    belt = {"base": "Ornate Belt", "mods": mods, "imp": ["Has 2 Charm Slots", "10% reduced Charm Charges used"]}
+    T = frozenset({"charms", "tight"})
+    q = build_query(belt, ix, trying=T)
+    want = {"type": "weight", "value": {"min": 2}, "filters": [{"id": "explicit.slot", "value": {"weight": 1}, "disabled": False},
+                                                              {"id": "implicit.slots", "value": {"weight": 1}, "disabled": False}]}
+    for k in ("strict", "loose", "widest", "tight", "mid", "ceil"):
+        assert [g for g in q[k]["query"]["stats"] if g["type"] == "weight"] == [want], k
+    assert q["filters"][0]["text"] == "2 Charm Slots or more" and q["filters"][0]["key"] is True
+    assert q["matched"] != build_query(belt, ix, trying=frozenset({"tight"}))["matched"]      # its prices get their own key
+    three = build_query({**belt, "mods": mods + ["+1 Charm Slot"]}, ix, trying=T)            # the mod counts toward the total
+    assert three["filters"][0]["text"] == "3 Charm Slots or more" and three["unmatched"] == []
+    one = {**belt, "imp": ["Has 1 Charm Slot"]}                                              # every belt has one: nothing changes
+    assert build_query(one, ix, trying=T) == build_query(one, ix, trying=frozenset({"tight"}))
+    ring = {"base": "Amethyst Ring", "mods": mods, "imp": ["Has 2 Charm Slots"]}             # belts only
+    assert build_query(ring, ix, trying=T) == build_query(ring, ix, trying=frozenset({"tight"}))
