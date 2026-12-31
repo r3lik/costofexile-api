@@ -276,6 +276,9 @@ EXPERIMENTS: dict[str, str] = {
             "trade site lists it at 20% quality), the way weapons are searched by physical DPS; its defence mods drop "
             "out of the mod filters. Before, only the armour type was asked for, so a 1500 energy shield coat was "
             "compared with 300 energy shield ones that shared its other mods.",
+    "chaos": "An item with chaos resistance is only compared with items that have it: the total is required in every "
+             "search (at the usual 80% of the roll, no upper limit), where it used to be one of the mods a listing "
+             "could miss. A belt with 22% chaos resistance was priced from belts without any.",
     "keep": "A flask or charm that anyone priced in the last 7 days keeps that price instead of being searched again "
             "(other items: 1 day). They were 5 of 14 searches on a character and 14 c of its 32 div, and the "
             "trade site's search limit made that character take 2 min 41 s.",
@@ -405,6 +408,10 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     rest.sort(key=lambda m: (-lift(m), {"wanted": 0, None: 1, "unwanted": 2}[wants(m)]))
     keys = [m for m in rest if hand_key(m) or learned(m) == "key"]
     rest = keys + [m for m in rest if m not in keys]   # key mods first, so the 6-filter cap never drops them
+    # Trial "chaos" (see EXPERIMENTS): the chaos-resistance total is required like a key mod, but with no upper
+    # limit: more chaos resistance is the same kind of item, where 35% movement speed is not 25%.
+    must = [m for m in first if m["ids"] == [PSEUDO[X][0]]] if "chaos" in trying else []
+    keys = keys + must
     core = first + rest + later
     if keys:
         core = keys + [m for m in core if m not in keys]
@@ -419,7 +426,8 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     opt = [m for m in picked if m not in need]
     one = lambda m: [{"id": i, **val(m), "disabled": False} for i in m["ids"]]
     # key mods: this roll up to about one tier above it (see key_max); the "as good as yours" search keeps no cap
-    capped = lambda m: [{**f, "value": {**f["value"], "max": key_max(m)}} if "value" in f and key_max(m) is not None else f for f in one(m)]
+    top_of = lambda m: None if m in must else key_max(m)
+    capped = lambda m: [{**f, "value": {**f["value"], "max": top_of(m)}} if "value" in f and top_of(m) is not None else f for f in one(m)]
     req = []
     for m in need:
         req.append({"type": "and", "filters": capped(m)} if len(m["ids"]) == 1 else {"type": "count", "value": {"min": 1}, "filters": capped(m)})
@@ -486,8 +494,8 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
             if not m["value"]:
                 return {}
             v = {"min": min_value(m, TIGHT_ROLL)}
-            if m in need and key_max(m) is not None:
-                v["max"] = key_max(m)
+            if m in need and top_of(m) is not None:
+                v["max"] = top_of(m)
             return {"value": v}
         tstats = [{"type": "and", "filters": [{"id": m["ids"][0], **tval(m), "disabled": False}]} if len(m["ids"]) == 1
                   else {"type": "count", "value": {"min": 1}, "filters": [{"id": i, **tval(m), "disabled": False} for i in m["ids"]]} for m in picked]
@@ -553,7 +561,7 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     # what the item page lists under "Trade search"
     shown = [{"text": m["line"], "min": min_value(m, roll) if m["value"] else None, "pseudo": m.get("kind") == "pseudo",
               "level": bool(LEVEL_RE.search(m["line"])), "key": m in keys, "lift": lift(m) or None,
-              **({"max": key_max(m)} if m in need and key_max(m) is not None else {})} for m in picked]
+              **({"max": top_of(m)} if m in need and top_of(m) is not None else {})} for m in picked]
     shown += [{"text": m["line"], "min": None, "pseudo": False, "level": False, "skip": True} for m in skipped]
     if pdps:
         shown.insert(0, {"text": f"{pdps:g} physical DPS", "min": math.floor(pdps * 0.85), "pseudo": False, "level": False, "pdps": True})
@@ -567,6 +575,8 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     if req_max:   # ... and the level cap (5-level steps), so twink prices aren't shared with endgame ones
         keyed.append({"ids": ["req"], "value": req_max // 5 * 5, "line": "req"})
         shown.insert(0, {"text": f"Level requirement {req_max} or lower", "min": None, "pseudo": False, "level": False, "req": True})
+    if must:          # a different search: its prices get their own key
+        keyed.append({"ids": ["need-chaos"], "value": None, "line": "chaos required"})
     if jewel_all:     # a different search: its prices get their own key
         keyed.append({"ids": ["all-mods"], "value": None, "line": "all mods"})
     return {"strict": strict, "loose": loose, "widest": widest, "ceil": ceil, "tight": tight, "mid": mid, "widen": wide_step, "own": own, "matched": keyed, "unmatched": unmatched,

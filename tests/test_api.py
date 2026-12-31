@@ -945,7 +945,7 @@ def test_life_res_es_counts_an_armour_pieces_whole_energy_shield(client):
 def test_promoted_trials_apply_on_the_live_site(client):
     """Every trial is promoted (2026-12-27): costofexile.com searches and prices exactly as the testing sites do."""
     import app.stats as S
-    assert S.LIVE == set(S.EXPERIMENTS) == {"tight", "widen", "jewel", "fair", "keep", "defs", "agree"}
+    assert S.LIVE == set(S.EXPERIMENTS) - {"chaos"} == {"tight", "widen", "jewel", "fair", "keep", "defs", "agree"}   # chaos: on trial since 2026-12-31
     ask = lambda o, it: client.post("/v1/query", json={"league": "Standard", "item": it}, headers={"Origin": o} if o else {}).json()
     before = ask("https://costofexile.com", HOOD)
     S.PROMOTED = S.LIVE
@@ -1093,3 +1093,33 @@ def test_middle_search_between_main_and_tight(client, monkeypatch):
     # a price says which search it came from, so the page can link to that search
     client.post("/v1/prices", json={"key": a["key"], "league": "Standard", "prices": [1, 1.2, 1.3], "total": 20, "mode": "mid", "first": 400})
     assert client.post("/v1/query", json={"league": "Standard", "item": ring}).json()["cached"]["mode"] == "mid"
+
+
+def test_chaos_resistance_is_required_in_every_search_on_trial():
+    """A belt with 22% chaos resistance was priced from belts without any: the total was one of the mods a listing
+    could miss. Trial "chaos": required in every search, at the usual share of the roll and with no upper limit."""
+    from app.stats import StatIndex, build_query
+    ix = StatIndex(Path("/nonexistent"), "t")
+    ix._build({"result": [{"id": "explicit", "entries": [
+        {"id": "explicit.chaos", "text": "#% to Chaos Resistance", "type": "explicit"},
+        {"id": "explicit.fire", "text": "#% to Fire Resistance", "type": "explicit"},
+        {"id": "explicit.life", "text": "# to maximum Life", "type": "explicit"},
+        {"id": "explicit.str", "text": "# to Strength", "type": "explicit"},
+        {"id": "explicit.ar", "text": "# to Armour", "type": "explicit"},
+        {"id": "explicit.flask", "text": "#% increased Flask Life Recovery rate", "type": "explicit"}]}]})
+    belt = {"base": "Ornate Belt", "mods": ["+22% to Chaos Resistance", "+126 to Armour", "+166 to maximum Life",
+                                            "20% increased Flask Life Recovery rate", "+33 to Strength", "+24% to Fire Resistance"]}
+    CH = "pseudo.pseudo_total_chaos_resistance"
+    live, q = build_query(belt, ix), build_query(belt, ix, trying=frozenset({"chaos", "tight"}))
+    assert live["strict"]["query"]["stats"][0]["type"] == "count"                  # before: one group, may miss one
+    for k in ("strict", "loose", "widest", "tight", "mid", "ceil"):
+        ands = [g["filters"][0] for g in q[k]["query"]["stats"] if g["type"] == "and"]
+        mine = [f for f in ands if f["id"] == CH]
+        assert len(mine) == 1 and "max" not in mine[0]["value"], k
+        assert mine[0]["value"]["min"] == {"tight": 19, "ceil": 22}.get(k, 17), k
+        pooled = [f["id"] for g in q[k]["query"]["stats"] if g["type"] == "count" for f in g["filters"]]
+        assert CH not in pooled, k
+    assert [f["text"] for f in q["filters"] if f.get("key")] == ["+22% total Chaos Resistance"]
+    assert q["matched"] != live["matched"]                                          # its prices get their own key
+    plain = {**belt, "mods": belt["mods"][1:]}                                      # no chaos resistance: nothing changes
+    assert build_query(plain, ix, trying=frozenset({"chaos"})) == build_query(plain, ix)
