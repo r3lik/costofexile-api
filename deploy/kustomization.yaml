@@ -10,6 +10,7 @@ resources:
   - api.yaml
   - ingress.yaml
   - networkpolicy.yaml
+  - snapshot-trigger.yaml
 images:
   # bump this after each image build (CI prints the digest); pinning by digest means the cluster
   # runs exactly the image that was tested, even if the tag is moved later

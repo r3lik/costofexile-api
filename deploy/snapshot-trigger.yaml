@@ -1,0 +1,73 @@
+# Hourly price refresh, started from here. The refresh itself is the site's GitHub workflow (r3lik/costofexile,
+# snapshot.yml); GitHub's own hourly schedule only fires every 4 to 11 hours, but a run asked for through its
+# API starts at once. So this CronJob asks, once an hour. The workflow keeps its own schedule as the fallback:
+# if the token below expires or this server is down, prices still refresh at GitHub's pace.
+#
+# The token: a fine-grained GitHub token for that one repo with "Actions: read and write", kept in the Secret
+# gh-snapshot (key "token"), created by hand and never committed:
+#   kubectl -n costofexile create secret generic gh-snapshot --from-file=token=<file>
+# It expires (GitHub allows a year at most). Once it has, each run here fails with HTTP 401:
+#   kubectl -n costofexile get jobs          # recent runs, and whether they completed
+#   kubectl -n costofexile logs job/<name>   # what GitHub answered
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: snapshot-trigger
+spec:
+  schedule: "17 * * * *"            # every hour at :17 (UTC), off the top-of-hour rush
+  concurrencyPolicy: Forbid         # never two at once
+  startingDeadlineSeconds: 600      # a tick missed by more than 10 minutes (server restart) is skipped, not replayed
+  successfulJobsHistoryLimit: 3     # keep the last few finished runs to look at...
+  failedJobsHistoryLimit: 5         # ...and a few more of the failed ones
+  jobTemplate:
+    spec:
+      backoffLimit: 2               # GitHub didn't answer: try twice more, then wait for the next hour
+      activeDeadlineSeconds: 120    # a run may never hang around longer than this
+      template:
+        metadata:
+          labels: {app: snapshot-trigger}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false   # this pod has no business talking to Kubernetes
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 100                      # the curl image's own unprivileged user
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: trigger
+              image: curlimages/curl:8.11.1
+              env:
+                - name: GH_TOKEN
+                  valueFrom: {secretKeyRef: {name: gh-snapshot, key: token}}
+              command: ["sh", "-c"]
+              # -f: an error answer (401 expired token, 404 wrong repo) fails the job instead of passing silently.
+              # GitHub answers 204 with no body when the run was accepted.
+              args:
+                - >-
+                  curl -fsS -o /dev/null -w 'GitHub answered %{http_code}\n' --max-time 30 -X POST
+                  -H "Authorization: Bearer $GH_TOKEN"
+                  -H "Accept: application/vnd.github+json"
+                  -H "X-GitHub-Api-Version: 2022-11-28"
+                  -H "User-Agent: costofexile-snapshot-trigger"
+                  https://api.github.com/repos/r3lik/costofexile/actions/workflows/snapshot.yml/dispatches
+                  -d '{"ref":"main"}'
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+              resources:
+                requests: {cpu: 5m, memory: 16Mi}
+                limits: {cpu: 100m, memory: 32Mi}
+---
+# The namespace denies all traffic by default (networkpolicy.yaml). This pod may look up names (allow-dns covers
+# every pod) and call out to the public internet on HTTPS, nothing else, and nothing may connect to it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: snapshot-trigger
+spec:
+  podSelector: {matchLabels: {app: snapshot-trigger}}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]}}]
+      ports: [{protocol: TCP, port: 443}]
