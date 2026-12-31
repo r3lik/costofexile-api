@@ -46,3 +46,7 @@ kubectl apply -k deploy/
 ```
 
 In the Cloudflare dashboard, the tunnel routes `api.costofexile.com` to `http://api.costofexile.svc.cluster.local`.
+
+## Licence
+
+[MIT](LICENSE) for the code in this repository. It does not cover Path of Exile item names, art and game data, which belong to Grinding Gear Games, or price data from poe.ninja. CostofExile is a fan-made tool, not affiliated with or endorsed by Grinding Gear Games.
