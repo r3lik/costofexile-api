@@ -151,7 +151,10 @@ def page(sid: str, p: dict, base: str, full: bool = False, script_fwd: bool = Fa
         desc += f" · price confidence {s['conf']['word']} ({s['conf']['score']}/100)"
     if s["died"]:
         desc = "☠ Died in Hardcore · " + desc
-    target = f"{SITE}/character.html#s={sid}"
+    # the league shows in the address ("?lg=hc" / "?lg=sc"; one that died in Hardcore stays hc). A label only: the
+    # page takes the league from the character, and a link without it opens the same.
+    lg = "hc" if s["hc"] or s["died"] else "sc" if s["league"] else ""
+    target = f"{SITE}/character.html{'?lg=' + lg if lg else ''}#s={sid}"
     e = lambda x: html.escape(x, quote=True)
     # The text version does not forward: a fetcher that follows the forward lands on the script-drawn character
     # page and reads nothing (Google's AI mode did exactly that).

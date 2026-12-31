@@ -165,7 +165,11 @@ def test_link_preview_page_and_card(client):
     assert page.status_code == 200
     assert 'property="og:title" content="Vexmora &lt;b&gt;, Lv 74 Witchhunter: 60.4 div of gear"' in page.text   # escaped
     assert f'content="https://s.costofexile.com/{sid}.png?v=4"' in page.text
-    assert f"character.html#s={sid}" in page.text
+    assert f"character.html?lg=hc#s={sid}" in page.text      # the league shows in the address the link forwards to
+    sc = client.post("/v1/share", json={"payload": _packed({**p, "league": "Conquerors of Wraeclast", "died": False})}).json()["id"]
+    assert f"character.html?lg=sc#s={sc}" in client.get(f"/c/{sc}").text
+    dead = client.post("/v1/share", json={"payload": _packed({**p, "league": "Conquerors of Wraeclast"})}).json()["id"]
+    assert f"character.html?lg=hc#s={dead}" in client.get(f"/c/{dead}").text   # died in Hardcore, shown at Softcore prices: still hc
     img = client.get(f"/c/{sid}.png")
     assert img.headers["content-type"] == "image/png" and img.content[:8] == b"\x89PNG\r\n\x1a\n"
     from PIL import Image
