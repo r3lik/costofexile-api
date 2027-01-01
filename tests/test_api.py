@@ -1327,3 +1327,24 @@ def test_upgrades_can_keep_a_ring_or_amulets_base_type(client):
     assert ask({**ring, "base": "Jade Amulet"}, same_base=True)["query"]["query"]["type"] == "Jade Amulet"
     boots = {"base": "Drakeskin Boots", "rarity": "rare", "mods": ["25% increased Movement Speed", "+80 to maximum Life"]}
     assert "type" not in ask(boots, same_base=True)["query"]["query"]          # only rings and amulets
+
+
+def test_upgrades_can_keep_the_equipped_items_implicits():
+    from app.stats import StatIndex
+    from app import upgrades as U
+    ix = StatIndex(Path("/nonexistent"), "t")
+    ix._build({"result": [
+        {"id": "implicit", "entries": [{"id": "implicit.cold", "text": "#% to Cold Resistance", "type": "implicit"},
+                                       {"id": "implicit.slot", "text": "Grants 1 additional Skill Slot", "type": "implicit"}]},
+        {"id": "explicit", "entries": [{"id": "explicit.life", "text": "# to maximum Life", "type": "explicit"}]}]})
+    ring = {"base": "Sapphire Ring", "rarity": "rare", "mods": ["+85 to maximum Life"], "imp": ["+30% to Cold Resistance"]}
+    ands = lambda r: [f for a in [r["alts"][0]] for g in a["query"]["query"]["stats"] if g["type"] == "and" for f in g["filters"]]
+    off = U.build(ring, "life", 0.1, None, True, index=ix)
+    on = U.build(ring, "life", 0.1, None, True, index=ix, keep_imp=["+30% to Cold Resistance", "Mark Skills have +1 to Limit"])
+    assert not [f for f in ands(off) if f["id"].startswith("implicit")]
+    for alt in on["alts"]:                                                           # in every form of the search
+        got = [f for g in alt["query"]["query"]["stats"] if g["type"] == "and" for f in g["filters"] if f["id"].startswith("implicit")]
+        assert got == [{"id": "implicit.cold", "value": {"min": 30}, "disabled": False}], alt["mode"]
+    assert "type" not in on["query"]["query"]                                        # the implicit, not the base type
+    unset = U.build({**ring, "base": "Unset Ring"}, "life", 0.1, None, True, index=ix, keep_imp=["Grants 1 additional Skill Slot"])
+    assert [f for f in ands(unset) if f["id"] == "implicit.slot"] == [{"id": "implicit.slot", "disabled": False}]

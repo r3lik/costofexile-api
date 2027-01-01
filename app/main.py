@@ -334,14 +334,16 @@ class UpgradeIn(BaseModel):
     keep_res: bool = True
     no_uniques: bool = False
     same_type: bool = True     # armour: only the equipped item's armour type (evasion stays evasion)
-    same_base: bool = False    # rings and amulets: only the equipped item's base type (a setting in Upgrades)
+    same_base: bool = False    # rings and amulets: only the equipped item's base type (pages before "keep implicits")
+    keep_imp: Optional[list[str]] = Field(default=None, max_length=6)   # implicit lines an upgrade must have too (a setting)
 
 
 @app.post("/v1/upgrades/query")
 def upgrade_query(body: UpgradeIn, req: Request):
     limit(req, 60, 60)
     try:
-        q = upgrades.build(body.item.model_dump(), body.goal, body.gain, body.budget_ex, body.keep_res, body.no_uniques, index=stats, same_type=body.same_type, same_base=body.same_base)
+        q = upgrades.build(body.item.model_dump(), body.goal, body.gain, body.budget_ex, body.keep_res, body.no_uniques, index=stats, same_type=body.same_type, same_base=body.same_base,
+                           keep_imp=[str(l)[:200] for l in body.keep_imp or []])
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {**q, "url": trade_url(body.league, q["query"])}

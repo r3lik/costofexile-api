@@ -163,7 +163,7 @@ def equipped(item: dict) -> dict:
 
 
 def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res: bool, no_uniques: bool = False, index=None,
-          same_type: bool = True, same_base: bool = False) -> dict:
+          same_type: bool = True, same_base: bool = False, keep_imp: list | None = None) -> dict:
     """The trade search for one slot. gain = 0.2 for 'at least +20%'. budget_ex = max price in exalted equivalent.
     Returns "alts": the same search in up to three forms, best first. The page uses the first and moves to the next
     only if the trade site refuses one: "bare" (strongest first, runes left out), "best" (strongest first by the
@@ -230,6 +230,24 @@ def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res:
     # 120 life were offered as upgrades. The goals that already count life (life, the combined one) are left alone.
     if goal not in ("life", "all") and now["life"] > 0:
         stats.append({"id": "pseudo.pseudo_total_life", "value": {"min": max(1, int(now["life"] * KEEP_LIFE))}, "disabled": False})
+    # "Keep my items' implicits" (a setting): each implicit line the page names is required, a numbered one at the
+    # equipped item's roll or better. A line the trade site doesn't list as an implicit adds nothing.
+    if index is not None:
+        seen = set()
+        for raw in (keep_imp or [])[:6]:
+            t, nums = template(plain(raw).strip())
+            ids, v = index.by_kind.get("implicit", {}).get(t), nums[0] if len(nums) == 1 else None
+            if not ids:
+                ids, v = (index.lit.get("implicit", {}).get(t) or ([],))[0], None
+            if not ids or tuple(ids) in seen:
+                continue
+            seen.add(tuple(ids))
+            val = {"value": {"min": int(v) if float(v).is_integer() else v}} if v is not None else {}
+            fs = [{"id": i, **val, "disabled": False} for i in ids]
+            if len(fs) == 1:
+                stats.append(fs[0])
+            else:
+                groups.append({"type": "count", "value": {"min": 1}, "filters": fs})
     if keep_res and goal not in ("res", "all") and now["res"] > 0:
         stats.append({"id": "pseudo.pseudo_total_resistance", "value": {"min": int(now["res"])}, "disabled": False})
     if isinstance(item.get("req"), int) and 0 < item["req"] < 100:   # only items this character can wear
