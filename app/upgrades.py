@@ -38,6 +38,7 @@ GOALS = {   # goal -> (label, unit, smallest gain worth showing, trade filter)
 INC, FLAT = DEF_INC, DEF_FLAT
 # "Bonded:" rune lines only work for one ascendancy: never counted
 BONDED = re.compile(r"^Bonded:", re.I)
+KEEP_LIFE = 0.5     # an upgrade for anything but life keeps at least this share of the life the equipped item has
 KEEP_DEF = 0.7      # an upgrade for life/resistances keeps at least this share of each defence the equipped item has
 TRADE_Q = 20        # the trade site lists armour/evasion/ES and DPS at 20% quality: compare the equipped item the same way
 PREFIX = re.compile(r"^(?:Fractured|Desecrated|Crafted|Enchanted|Implicit):\s*", re.I)
@@ -225,6 +226,10 @@ def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res:
     spirit_min = target if goal == "spirit" else now["spirit"]   # never suggest losing spirit: builds depend on it
     if spirit_min > 0:
         groups.append({"type": "count", "value": {"min": 1}, "filters": [{"id": i, "value": {"min": int(spirit_min)}, "disabled": False} for i in SPIRIT_IDS]})
+    # An item with life is only swapped for items with life (the owner: "that's a must"): evasion boots that cost
+    # 120 life were offered as upgrades. The goals that already count life (life, the combined one) are left alone.
+    if goal not in ("life", "all") and now["life"] > 0:
+        stats.append({"id": "pseudo.pseudo_total_life", "value": {"min": max(1, int(now["life"] * KEEP_LIFE))}, "disabled": False})
     if keep_res and goal not in ("res", "all") and now["res"] > 0:
         stats.append({"id": "pseudo.pseudo_total_resistance", "value": {"min": int(now["res"])}, "disabled": False})
     if isinstance(item.get("req"), int) and 0 < item["req"] < 100:   # only items this character can wear

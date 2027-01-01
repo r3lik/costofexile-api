@@ -1255,3 +1255,18 @@ def test_life_trial_reaches_the_testing_sites_only(client):
     has = lambda r, k: any(g["type"] == "and" and g["filters"][0]["id"] == "pseudo.pseudo_total_life" for g in r[k]["query"]["stats"])
     assert has(beta, "strict") and has(beta, "loose") and has(beta, "widest") and has(beta, "ceil")
     assert not has(live, "strict") and beta["key_trial"] != live["key"]
+
+
+def test_upgrades_for_other_goals_keep_life(client):
+    """Evasion boots without any life were offered to replace boots with 120 life: an item with life is only
+    swapped for items with life (half of it or more), whatever the goal. Life goals already count it."""
+    boots = {"base": "Drakeskin Boots", "rarity": "rare", "mods": ["25% increased Movement Speed", "+120 to maximum Life", "+96 to Evasion Rating", "+30% to Fire Resistance"]}
+    ask = lambda goal, item=boots: client.post("/v1/upgrades/query", json={"league": "Standard", "item": item, "goal": goal, "gain": 0.1, "budget_ex": 500, "keep_res": True}).json()
+    life = lambda q: [f["value"] for g in q["query"]["stats"] if g["type"] == "and" for f in g["filters"] if f["id"] == "pseudo.pseudo_total_life"]
+    for goal in ("ev", "res", "ms"):
+        r = ask(goal)
+        for alt in r["alts"]:
+            assert life(alt["query"]) == [{"min": 60}], (goal, alt["mode"])
+    assert all(v != {"min": 60} for v in life(ask("life")["query"]))               # the life goal asks for more, not for half
+    nolife = {**boots, "mods": [m for m in boots["mods"] if "Life" not in m]}
+    assert life(ask("ev", nolife)["query"]) == []                                  # nothing to keep
