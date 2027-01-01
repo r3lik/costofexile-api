@@ -84,6 +84,7 @@ class Item(BaseModel):
     req: Optional[int] = Field(default=None, ge=1, le=100)        # level requirement (or the character's level): twink gear
     # implicit and socketed-rune lines (not searched as mods): weapon DPS and upgrade comparisons count them
     imp: Optional[list[str]] = Field(default=None, max_length=6)
+    clvl: Optional[int] = Field(default=None, ge=1, le=100)       # the wearer's level: implicits are required on endgame items only
     rmods: Optional[list[str]] = Field(default=None, max_length=8)
 
 

@@ -38,6 +38,7 @@ DEF_INC = {
 }
 DEF_FLAT = {"# to Armour": "ar", "# to Evasion Rating": "ev", "# to maximum Energy Shield": "es"}
 DEF_MODS = set(DEF_INC) | set(DEF_FLAT)
+IMP_FROM = 65       # rule "imp": implicits are required from this level requirement or character level (where maps begin)
 CEIL_ROLL = 1.0     # the "as good as yours" search: every searched mod at its full roll
 
 
@@ -258,7 +259,7 @@ def key_max(m: dict) -> float | int | None:
 # Trials that have been promoted: they apply on every site, costofexile.com included. (All six, 2026-12-27, on the
 # owner's say after comparing a character on both sites.) A new trial is added to EXPERIMENTS only and reaches the
 # testing sites alone until its name is added here.
-PROMOTED: frozenset = frozenset({"tight", "widen", "jewel", "fair", "keep", "defs", "agree", "chaos", "charms", "life"})   # chaos: 2026-12-31, on the owner's say; agree: 2026-12-27, after 34 test pricings
+PROMOTED: frozenset = frozenset({"tight", "widen", "jewel", "fair", "keep", "defs", "agree", "chaos", "charms", "life", "imp"})   # chaos: 2026-12-31, on the owner's say; agree: 2026-12-27, after 34 test pricings
 EXPERIMENTS: dict[str, str] = {
     "tight": "When the main search matches hundreds of listings, price from a tighter one instead: every searched "
              "mod required, at 90% of its roll or better. In a deep market the main search (may miss one mod, 80% "
@@ -286,6 +287,9 @@ EXPERIMENTS: dict[str, str] = {
     "life": "An item with maximum life is only compared with items that have life: the total is required in every "
             "search (at the usual 80% of the roll, no upper limit), where it used to be one of the mods a listing "
             "could miss.",
+    "imp": "An endgame item's implicits (level requirement or character level 65+) are required in every search (at the usual 80% of the roll, no upper limit), so it is "
+           "compared with bases that share them. A base wanted for its implicit was priced from every base in its "
+           "category. Weapons, armour and jewellery.",
     "charms": "A belt with 2 or more charm slots is only compared with belts that have at least as many, in every "
               "search: the implicit and any '+1 Charm Slot' mod are added up. Charm slots make or break a belt, and "
               "they were not searched at all.",
@@ -617,5 +621,36 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
         keyed.append({"ids": ["need-life"], "value": None, "line": "life required"})
     if jewel_all:     # a different search: its prices get their own key
         keyed.append({"ids": ["all-mods"], "value": None, "line": "all mods"})
+    # Rule "imp" (see EXPERIMENTS): the item's implicits are required in every search, at the usual share of the
+    # roll and with no upper limit. A base is often wanted for its implicit (a player's greatsword was priced at
+    # half of what that base sells for, from other two-handed swords). Weapons, armour and jewellery only; a belt's
+    # charm slots have their own rule; a line the trade site doesn't list as an implicit (a corruption's
+    # enchantment) is left out.
+    # Endgame items only (the owner's rule): the item needs level IMP_FROM or more, or its wearer has reached it.
+    # While levelling a base's implicit matters little and same-implicit listings are few.
+    endgame = max(item.get("req") or 0, item.get("clvl") or 0) >= IMP_FROM
+    if "imp" in trying and endgame and str(cat or "").startswith(("weapon.", "armour.", "accessory.")):
+        imps = []
+        for raw in (item.get("imp") or [])[:6]:
+            s = str(raw).strip()
+            if CHARM_RE.match(s):
+                continue
+            t, nums = template(s)
+            ids, v = index.by_kind.get("implicit", {}).get(t), nums[0] if len(nums) == 1 else None
+            if not ids:
+                ids, v = (index.lit.get("implicit", {}).get(t) or ([],))[0], None
+            if ids and not any(x["ids"] == list(ids) for x in imps):
+                imps.append({"ids": list(ids), "value": v, "nums": nums, "line": s})
+        def imp_groups(share):
+            val = lambda m: {"value": {"min": min_value(m, share)}} if m["value"] else {}
+            return [{"type": "and", "filters": [{"id": m["ids"][0], **val(m), "disabled": False}]} if len(m["ids"]) == 1
+                    else {"type": "count", "value": {"min": 1}, "filters": [{"id": i, **val(m), "disabled": False} for i in m["ids"]]} for m in imps]
+        if imps:
+            add = lambda q, share: q and {**q, "query": {**q["query"], "stats": list(q["query"]["stats"]) + imp_groups(share)}}
+            strict, loose, widest, mid = add(strict, roll), add(loose, roll), add(widest, roll), add(mid, roll)
+            tight, ceil = add(tight, TIGHT_ROLL), add(ceil, CEIL_ROLL)
+            for m in imps:
+                keyed.append({"ids": ["imp-" + m["ids"][0]], "value": m["value"], "line": m["line"]})
+                shown.insert(0, {"text": "Implicit: " + m["line"], "min": min_value(m, roll) if m["value"] else None, "pseudo": False, "level": False, "key": True, "imp": True})
     return {"strict": strict, "loose": loose, "widest": widest, "ceil": ceil, "tight": tight, "mid": mid, "widen": wide_step, "own": own, "matched": keyed, "unmatched": unmatched,
             "category": cat, "filters": shown}

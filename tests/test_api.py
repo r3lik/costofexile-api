@@ -24,6 +24,7 @@ def client(tmp_path, monkeypatch):
     S.LIVE, S.PROMOTED = S.PROMOTED, frozenset()   # the tests exercise the trial mechanism: nothing is promoted unless a test says so
     S.ALL = dict(S.EXPERIMENTS)
     S.EXPERIMENTS.pop("life", None)                # added after the tests below were written: its own test puts it back
+    S.EXPERIMENTS.pop("imp", None)
     main.stats.load()
     return TestClient(main.app)
 
@@ -948,7 +949,8 @@ def test_promoted_trials_apply_on_the_live_site(client):
     """Every trial is promoted (2026-12-27): costofexile.com searches and prices exactly as the testing sites do."""
     import app.stats as S
     S.EXPERIMENTS["life"] = S.ALL["life"]          # (the fixture holds it back for the older tests)
-    assert S.LIVE == set(S.ALL) == {"tight", "widen", "jewel", "fair", "keep", "defs", "agree", "chaos", "charms", "life"}   # chaos, charms: promoted 2026-12-31
+    S.EXPERIMENTS["imp"] = S.ALL["imp"]
+    assert S.LIVE == set(S.ALL) == {"tight", "widen", "jewel", "fair", "keep", "defs", "agree", "chaos", "charms", "life", "imp"}   # chaos, charms: promoted 2026-12-31
     ask = lambda o, it: client.post("/v1/query", json={"league": "Standard", "item": it}, headers={"Origin": o} if o else {}).json()
     before = ask("https://costofexile.com", HOOD)
     S.PROMOTED = S.LIVE
@@ -1271,3 +1273,48 @@ def test_upgrades_for_other_goals_keep_life(client):
     assert all(v != {"min": 60} for v in life(ask("life")["query"]))               # the life goal asks for more, not for half
     nolife = {**boots, "mods": [m for m in boots["mods"] if "Life" not in m]}
     assert life(ask("ev", nolife)["query"]) == []                                  # nothing to keep
+
+
+def test_an_endgame_items_implicits_are_required_in_every_search():
+    """Issue 1: a greatsword wanted for its implicit was priced from every two-handed sword. The implicits are
+    required in every search, but only on endgame items (level requirement or character level 65+)."""
+    from app.stats import StatIndex, build_query
+    ix = StatIndex(Path("/nonexistent"), "t")
+    ix._build({"result": [
+        {"id": "implicit", "entries": [{"id": "implicit.cold", "text": "#% to Cold Resistance", "type": "implicit"},
+                                       {"id": "implicit.slot", "text": "Grants 1 additional Skill Slot", "type": "implicit"},
+                                       {"id": "implicit.charm", "text": "Has # Charm Slot", "type": "implicit"}]},
+        {"id": "explicit", "entries": [
+            {"id": "explicit.cold", "text": "#% to Cold Resistance", "type": "explicit"},
+            {"id": "explicit.fire", "text": "#% to Fire Resistance", "type": "explicit"},
+            {"id": "explicit.life", "text": "# to maximum Life", "type": "explicit"},
+            {"id": "explicit.str", "text": "# to Strength", "type": "explicit"},
+            {"id": "explicit.ev", "text": "# to Evasion Rating", "type": "explicit"},
+            {"id": "explicit.ld", "text": "#% increased Lightning Damage", "type": "explicit"}]}]})
+    ring = {"base": "Sapphire Ring", "clvl": 90, "imp": ["+30% to Cold Resistance", "Mark Skills have +1 to Limit"],
+            "mods": ["27% increased Lightning Damage", "+208 to Evasion Rating", "+129 to maximum Life", "+30 to Strength", "+24% to Fire Resistance"]}
+    T = frozenset({"tight", "widen", "imp"})
+    q, off = build_query(ring, ix, trying=T), build_query(ring, ix, trying=T - {"imp"})
+    for k, lo in (("strict", 24), ("loose", 24), ("widest", 24), ("mid", 24), ("tight", 27), ("ceil", 30)):
+        if off[k] is None:
+            assert q[k] is None, k
+            continue
+        mine = [g["filters"][0] for g in q[k]["query"]["stats"] if g["type"] == "and" and g["filters"][0]["id"] == "implicit.cold"]
+        assert mine == [{"id": "implicit.cold", "value": {"min": lo}, "disabled": False}], k
+        assert len(q[k]["query"]["stats"]) == len(off[k]["query"]["stats"]) + 1, k     # the unlisted line adds nothing
+    assert q["strict"] is not None and q["ceil"] is not None
+    assert [f["text"] for f in q["filters"] if f.get("imp")] == ["Implicit: +30% to Cold Resistance"]
+    assert q["matched"] != off["matched"]                                               # its prices get their own key
+    # not an endgame item: nothing changes. Either the item's requirement or the wearer's level makes it one.
+    assert build_query({**ring, "clvl": 40}, ix, trying=T) == build_query({**ring, "clvl": 40}, ix, trying=T - {"imp"})
+    assert build_query({**ring, "clvl": None}, ix, trying=T)["matched"] == off["matched"]
+    assert build_query({**ring, "clvl": None, "req": 65}, ix, trying=T)["matched"] == q["matched"]
+    # an implicit without a number is required as it is; a belt's charm slots keep their own rule
+    unset = {**ring, "base": "Unset Ring", "imp": ["Grants 1 additional Skill Slot"]}
+    g = [g["filters"][0] for g in build_query(unset, ix, trying=T)["strict"]["query"]["stats"] if g["type"] == "and" and g["filters"][0]["id"] == "implicit.slot"]
+    assert g == [{"id": "implicit.slot", "disabled": False}]
+    belt = {**ring, "base": "Ornate Belt", "imp": ["Has 1 Charm Slot"]}
+    assert build_query(belt, ix, trying=T)["matched"] == build_query(belt, ix, trying=T - {"imp"})["matched"]
+    # flasks, charms and jewels are left alone
+    jewel = {**ring, "base": "Emerald"}
+    assert build_query(jewel, ix, trying=T) == build_query(jewel, ix, trying=T - {"imp"})
