@@ -1153,3 +1153,39 @@ def test_a_belt_is_compared_with_belts_that_have_as_many_charm_slots_on_trial():
     assert build_query(one, ix, trying=T) == build_query(one, ix, trying=frozenset({"tight"}))
     ring = {"base": "Amethyst Ring", "mods": mods, "imp": ["Has 2 Charm Slots"]}             # belts only
     assert build_query(ring, ix, trying=T) == build_query(ring, ix, trying=frozenset({"tight"}))
+
+
+def test_recently_priced_list_is_opt_in_dev_only_and_can_be_moderated(client, monkeypatch):
+    """Only characters whose page asked to be listed appear; the list answers the dev site alone while it is tried
+    out; names are cut to the game's limit; the operator can take one off with a token."""
+    import hashlib, app.main as main
+    DEV = {"Origin": "https://dev.costofexile.com"}
+    char = lambda name, n=10: {"v": 1, "league": "HC Conquerors of Wraeclast", "at": 1798070000000, "total": 12.5,
+                               "conf": {"score": 61, "word": "high", "mix": [70, 20, 10]}, "upx": [1.25] * n,
+                               "char": {"name": name, "cls": "Ranger", "asc": "Pathfinder", "level": 88, "items": [{"slot": "ring"}] * n}}
+    post = lambda p, **kw: client.post("/v1/share", json={"payload": _packed(p), **kw}).json()["id"]
+    rows = lambda: (main._recent.update(at=0.0), client.get("/v1/recent", headers=DEV).json()["rows"])[1]
+    old = post(char("Before The List"))                                  # no flag (a page from before the list): never shown
+    a = post(char("X" * 40), list=True)
+    post(char("One Item", n=1), list=True)                               # a single pasted item: not a character
+    quiet = post(char("Keeps To Herself"), list=False)
+    assert client.get("/v1/recent").status_code == 404                                     # not public yet
+    assert client.get("/v1/recent", headers={"Origin": "https://costofexile.com"}).status_code == 404
+    assert client.get("/v1/recent", headers={"Origin": "https://beta.costofexile.com"}).status_code == 404
+    got = rows()
+    assert [r["id"] for r in got] == [a] and got[0]["name"] == "X" * 23                    # the game's name limit
+    assert {k: got[0][k] for k in ("cls", "base", "level", "hc", "total", "conf")} == {"cls": "Pathfinder", "base": "Ranger", "level": 88, "hc": True, "total": 12.5, "conf": {"word": "high", "score": 61}}
+    a2 = post({**char("X" * 40), "total": 14}, prev=a, list=True)                          # re-priced: one row, the newest link
+    assert [r["id"] for r in rows()] == [a2]
+    post({**char("X" * 40), "total": 15}, prev=a2, list=False)                             # the box ticked later: off the list
+    assert rows() == []
+    b = post(char("Rude Name"), list=True)
+    assert [r["id"] for r in rows()] == [b]
+    assert client.post(f"/v1/recent/{b}/hide", headers={"Authorization": "Bearer nope"}).status_code == 404   # off until a token is set
+    monkeypatch.setattr(main, "MOD_SHA", hashlib.sha256(b"s3cret-token").hexdigest())
+    assert client.post(f"/v1/recent/{b}/hide", headers={"Authorization": "Bearer wrong"}).status_code == 404
+    assert client.post(f"/v1/recent/{b}/hide", headers={"Authorization": "Bearer s3cret-token"}).json() == {"ok": True}
+    assert rows() == []
+    post({**char("Rude Name"), "total": 13}, prev=b, list=True)                            # its later links stay off
+    assert rows() == []
+    assert client.get(f"/v1/share/{b}").status_code == 200 and old and quiet               # the links themselves still work

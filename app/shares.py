@@ -34,6 +34,11 @@ class ShareStore:
             if "root" not in [r[1] for r in self.db.execute("PRAGMA table_info(shares)")]:
                 self.db.execute("ALTER TABLE shares ADD COLUMN root TEXT")
                 self.db.execute("CREATE INDEX IF NOT EXISTS shares_root ON shares (root)")
+            # The public "Recently priced" list. listed = the page asked for this character to be on it (only links
+            # made since the list existed can be: older ones stay 0). hidden = the operator took it off the list.
+            for col in ("listed", "hidden"):
+                if col not in [r[1] for r in self.db.execute("PRAGMA table_info(shares)")]:
+                    self.db.execute(f"ALTER TABLE shares ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0")
             self.db.commit()
 
     def _total(self, sid: str) -> int:
@@ -42,8 +47,10 @@ class ShareStore:
         root = (row and row[0]) or sid
         return self.db.execute("SELECT COALESCE(SUM(views), 0) FROM shares WHERE id = ? OR root = ?", (root, root)).fetchone()[0]
 
-    def add(self, payload: str, prev: str | None = None) -> str:
-        """prev = the link this character had before (its page sends it): the new link joins that one's family."""
+    def add(self, payload: str, prev: str | None = None, listed: bool | None = None) -> str:
+        """prev = the link this character had before (its page sends it): the new link joins that one's family.
+        listed: True puts this link on the Recently priced list, False takes the character's links off it, None
+        (pages from before the list) leaves things as they are."""
         if not PAYLOAD_RE.match(payload):
             raise ValueError("bad payload")
         with self.lock:
@@ -51,14 +58,22 @@ class ShareStore:
             if prev and ID_RE.match(prev):
                 p = self.db.execute("SELECT id, root FROM shares WHERE id = ?", (prev,)).fetchone()
                 root = p and (p[1] or p[0])
+            if listed is False and root:
+                self.db.execute("UPDATE shares SET listed = 0 WHERE id = ? OR root = ?", (root, root))
+            # once the operator has taken a character off the list, its later links stay off
+            gone = bool(root and self.db.execute("SELECT 1 FROM shares WHERE (id = ? OR root = ?) AND hidden = 1 LIMIT 1", (root, root)).fetchone())
             # the same character shared twice gets the same link
             row = self.db.execute("SELECT id FROM shares WHERE payload = ?", (payload,)).fetchone()
             if row:
+                if listed is not None:
+                    self.db.execute("UPDATE shares SET listed = ? WHERE id = ?", (int(listed), row[0]))
+                self.db.commit()
                 return row[0]
             while True:
                 sid = secrets.token_urlsafe(6)  # 8 characters, 48 random bits
                 try:
-                    self.db.execute("INSERT INTO shares (id, payload, day, root) VALUES (?, ?, ?, ?)", (sid, payload, int(time.time() // 86400), root))
+                    self.db.execute("INSERT INTO shares (id, payload, day, root, listed, hidden) VALUES (?, ?, ?, ?, ?, ?)",
+                                    (sid, payload, int(time.time() // 86400), root, int(bool(listed)), int(gone)))
                     self.db.commit()
                     return sid
                 except sqlite3.IntegrityError:
@@ -104,6 +119,29 @@ class ShareStore:
                 if row:
                     out.append((sid, row[0], day, links, views))
         return out, len(fams)
+
+    def listed(self, cap: int = 300) -> list[tuple[str, str]]:
+        """The Recently priced list: the newest listed link of each character, newest first, as (id, payload)."""
+        seen, out = set(), []
+        with self.lock:
+            for sid, payload, root in self.db.execute("SELECT id, payload, root FROM shares WHERE listed = 1 AND hidden = 0 ORDER BY rowid DESC LIMIT ?", (cap * 4,)):
+                if (root or sid) not in seen:
+                    seen.add(root or sid)
+                    out.append((sid, payload))
+        return out[:cap]
+
+    def hide(self, sid: str) -> bool:
+        """Take a character (every link of it) off the Recently priced list for good. The links keep working."""
+        if not ID_RE.match(sid):
+            return False
+        with self.lock:
+            row = self.db.execute("SELECT id, root FROM shares WHERE id = ?", (sid,)).fetchone()
+            if not row:
+                return False
+            root = row[1] or row[0]
+            self.db.execute("UPDATE shares SET hidden = 1 WHERE id = ? OR root = ?", (root, root))
+            self.db.commit()
+        return True
 
     def prune(self) -> None:
         with self.lock:

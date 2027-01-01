@@ -10,6 +10,8 @@
   POST /v1/share                 store a shared character (compressed text from the site) -> short id
   GET  /v1/share/{id}            fetch it back (links last a year) + its view count
   POST /v1/share/{id}/view       count a view (once a day per visitor)
+  GET  /v1/recent                characters recently priced whose page asked to be listed (dev site only for now)
+  POST /v1/recent/{id}/hide      the operator takes one off that list (needs the moderation token)
   GET  /c/{id}, /c/{id}.png      link preview page + card image (served as s.costofexile.com/<id>)
   GET  /v1/history               daily uniques/currency prices for a league (value-over-time charts)
   GET  /v1/graveyard             Hardcore characters their players listed as dead (public list)
@@ -102,6 +104,7 @@ class OwnIn(BaseModel):
 class ShareIn(BaseModel):
     payload: str = Field(min_length=16, max_length=24000)   # room for a shared upgrade scan
     prev: Optional[str] = Field(default=None, max_length=8)  # the character's link before this one: views carry on
+    list: Optional[bool] = None    # True: show it on the Recently priced list; False: keep this character off it
 
 
 class GraveIn(BaseModel):
@@ -415,7 +418,7 @@ def add_price(body: PricesIn, req: Request):
 def add_share(body: ShareIn, req: Request):
     limit(req, 10, 60)
     try:
-        return {"id": shares.add(body.payload, body.prev)}
+        return {"id": shares.add(body.payload, body.prev, body.list)}
     except ValueError:
         raise HTTPException(400, "That doesn't look like a CostofExile character.")
 
@@ -466,6 +469,67 @@ def admin_recent(req: Request, resp: Response, days: int = 7):
         by_day[date] = by_day.get(date, 0) + 1
         by_league[s["league"] or "?"] = by_league.get(s["league"] or "?", 0) + 1
     return {"days": days, "characters": characters, "shown": len(rows), "by_day": by_day, "by_league": by_league, "rows": rows}
+
+
+# ---- Recently priced: a public list of characters whose page asked to be on it (the import form has a "don't list"
+# box). While it is being tried out it answers the dev site only (RECENT_PUBLIC). Names are cut to the game's own
+# limit, and the operator can take a character off with a token (COST_MOD_SHA256 = its SHA-256; unset = off).
+RECENT_PUBLIC = False
+DEV_ORIGIN = re.compile(r"^https://dev\.costofexile\.com$|^http://(127\.0\.0\.1|localhost)(:\d+)?$")
+NAME_MAX = 23            # the longest character name the game allows
+MOD_SHA = os.environ.get("COST_MOD_SHA256", "").strip().lower()
+_recent = {"at": 0.0, "rows": []}
+
+
+def recent_rows() -> list:
+    if time.time() - _recent["at"] < 60:
+        return _recent["rows"]
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    rows = []
+    for sid, payload in shares.listed():
+        try:
+            p = preview.decode(payload)
+            s, items = preview.summary(p), [i for i in (p["char"].get("items") or []) if isinstance(i, dict)]
+        except Exception:
+            continue
+        px, upx = (p.get("px") if isinstance(p.get("px"), list) else []), (p.get("upx") if isinstance(p.get("upx"), list) else [])
+        priced = sum(1 for i in range(len(items)) if (i < len(px) and isinstance(px[i], dict) and num(px[i].get("div"))) or (i < len(upx) and num(upx[i])))
+        total = p.get("total") if num(p.get("total")) else 0
+        # a whole character with (nearly) everything priced: not a single pasted item, not a run still going
+        if len(items) < 6 or priced < 0.9 * len(items) or total < 0.05:
+            continue
+        raw = " ".join(str(p["char"].get("name") or "").split())
+        rows.append({"id": sid, "name": (s["cls"] or "A character") if s["fallback"] else raw[:NAME_MAX], "cls": s["cls"], "base": s["base_cls"],
+                     "level": s["level"], "league": s["league"], "hc": s["hc"], "died": s["died"], "total": round(total, 3),
+                     "conf": s["conf"] and {"word": s["conf"]["word"], "score": s["conf"]["score"]},
+                     "at": int(p["at"]) if num(p.get("at")) and p["at"] <= time.time() * 1000 + 60000 else None})
+        if len(rows) >= 50:
+            break
+    _recent.update(at=time.time(), rows=rows)
+    return rows
+
+
+@app.get("/v1/recent")
+def recent(req: Request, resp: Response):
+    limit(req, 60, 60)
+    if not (RECENT_PUBLIC or DEV_ORIGIN.match(req.headers.get("origin") or "")):
+        raise HTTPException(404, "Not Found")
+    resp.headers["Cache-Control"] = "no-store"
+    return {"rows": recent_rows()}
+
+
+@app.post("/v1/recent/{sid}/hide")
+def recent_hide(sid: str, req: Request):
+    """The operator takes a character off the list (an offensive name, say). Its links keep working."""
+    limit(req, 20, 60)
+    got = req.headers.get("authorization", "")
+    tok = got[7:].strip() if got.lower().startswith("bearer ") else ""
+    if not MOD_SHA or not tok or not hmac.compare_digest(hashlib.sha256(tok.encode()).hexdigest(), MOD_SHA):
+        raise HTTPException(404, "Not Found")
+    if not shares.hide(sid):
+        raise HTTPException(404, "No such character.")
+    _recent["at"] = 0.0
+    return {"ok": True}
 
 
 SEEN: dict[str, float] = {}  # salted visitor hash + link id -> when we last counted them (memory only)

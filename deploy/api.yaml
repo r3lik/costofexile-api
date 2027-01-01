@@ -35,6 +35,8 @@ spec:
             - {name: COST_STATS_MIRRORS, value: "https://costofexile.com/data/stats.json"}
             - name: COST_SALT                # random string used to hash visitor IPs; lives in a Secret, not in git
               valueFrom: {secretKeyRef: {name: api-secrets, key: salt}}
+            - name: COST_MOD_SHA256          # SHA-256 of the operator's token for taking a character off the Recently priced list
+              valueFrom: {secretKeyRef: {name: api-secrets, key: mod_sha256, optional: true}}
             - name: COST_ADMIN_SHA256        # SHA-256 of the operator's token for /v1/admin; without the key the admin view is off
               valueFrom: {secretKeyRef: {name: api-secrets, key: admin_sha256, optional: true}}
           volumeMounts:
