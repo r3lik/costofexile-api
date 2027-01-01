@@ -1169,9 +1169,11 @@ def test_recently_priced_list_is_opt_in_dev_only_and_can_be_moderated(client, mo
     a = post(char("X" * 40), list=True)
     post(char("One Item", n=1), list=True)                               # a single pasted item: not a character
     quiet = post(char("Keeps To Herself"), list=False)
-    assert client.get("/v1/recent").status_code == 404                                     # not public yet
+    assert client.get("/v1/recent", headers={"Origin": "https://costofexile.com"}).status_code == 200   # public
+    monkeypatch.setattr(main, "RECENT_PUBLIC", False)                                      # the switch: dev only
     assert client.get("/v1/recent", headers={"Origin": "https://costofexile.com"}).status_code == 404
-    assert client.get("/v1/recent", headers={"Origin": "https://beta.costofexile.com"}).status_code == 404
+    assert client.get("/v1/recent", headers=DEV).status_code == 200
+    monkeypatch.setattr(main, "RECENT_PUBLIC", True)
     got = rows()
     assert [r["id"] for r in got] == [a] and got[0]["name"] == "X" * 23                    # the game's name limit
     assert {k: got[0][k] for k in ("cls", "base", "level", "hc", "total", "conf")} == {"cls": "Pathfinder", "base": "Ranger", "level": 88, "hc": True, "total": 12.5, "conf": {"word": "high", "score": 61}}

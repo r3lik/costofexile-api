@@ -10,7 +10,7 @@
   POST /v1/share                 store a shared character (compressed text from the site) -> short id
   GET  /v1/share/{id}            fetch it back (links last a year) + its view count
   POST /v1/share/{id}/view       count a view (once a day per visitor)
-  GET  /v1/recent                characters recently priced whose page asked to be listed (dev site only for now)
+  GET  /v1/recent                characters recently priced whose page asked to be listed 
   POST /v1/recent/{id}/hide      the operator takes one off that list (needs the moderation token)
   GET  /c/{id}, /c/{id}.png      link preview page + card image (served as s.costofexile.com/<id>)
   GET  /v1/history               daily uniques/currency prices for a league (value-over-time charts)
@@ -472,9 +472,9 @@ def admin_recent(req: Request, resp: Response, days: int = 7):
 
 
 # ---- Recently priced: a public list of characters whose page asked to be on it (the import form has a "don't list"
-# box). While it is being tried out it answers the dev site only (RECENT_PUBLIC). Names are cut to the game's own
+# box). Public since the user's go-ahead (RECENT_PUBLIC; False = the dev site only). Names are cut to the game's own
 # limit, and the operator can take a character off with a token (COST_MOD_SHA256 = its SHA-256; unset = off).
-RECENT_PUBLIC = False
+RECENT_PUBLIC = True
 DEV_ORIGIN = re.compile(r"^https://dev\.costofexile\.com$|^http://(127\.0\.0\.1|localhost)(:\d+)?$")
 NAME_MAX = 23            # the longest character name the game allows
 MOD_SHA = os.environ.get("COST_MOD_SHA256", "").strip().lower()
