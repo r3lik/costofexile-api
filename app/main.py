@@ -493,10 +493,12 @@ def recent_rows() -> list:
         except Exception:
             continue
         px, upx = (p.get("px") if isinstance(p.get("px"), list) else []), (p.get("upx") if isinstance(p.get("upx"), list) else [])
-        priced = sum(1 for i in range(len(items)) if (i < len(px) and isinstance(px[i], dict) and num(px[i].get("div"))) or (i < len(upx) and num(upx[i])))
+        # flasks and charms do not count: the site leaves them out of its automatic pricing run
+        main = [i for i in range(len(items)) if not str(items[i].get("slot") or "").startswith(("flask", "charm"))]
+        priced = sum(1 for i in main if (i < len(px) and isinstance(px[i], dict) and num(px[i].get("div"))) or (i < len(upx) and num(upx[i])))
         total = p.get("total") if num(p.get("total")) else 0
         # a whole character with (nearly) everything priced: not a single pasted item, not a run still going
-        if len(items) < 6 or priced < 0.9 * len(items) or total < 0.05:
+        if len(main) < 6 or priced < 0.9 * len(main) or total < 0.05:
             continue
         raw = " ".join(str(p["char"].get("name") or "").split())
         rows.append({"id": sid, "name": (s["cls"] or "A character") if s["fallback"] else raw[:NAME_MAX], "cls": s["cls"], "base": s["base_cls"],

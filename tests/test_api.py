@@ -1189,3 +1189,14 @@ def test_recently_priced_list_is_opt_in_dev_only_and_can_be_moderated(client, mo
     post({**char("Rude Name"), "total": 13}, prev=b, list=True)                            # its later links stay off
     assert rows() == []
     assert client.get(f"/v1/share/{b}").status_code == 200 and old and quiet               # the links themselves still work
+
+
+def test_recently_priced_list_ignores_unpriced_flasks_and_charms(client):
+    """The site leaves flasks and charms out of its automatic pricing run, so they do not hold a character back."""
+    import app.main as main
+    items = [{"slot": "ring"}] * 8 + [{"slot": "flask1"}, {"slot": "charm1"}, {"slot": "charm2"}]
+    p = {"v": 1, "league": "Conquerors of Wraeclast", "at": 1798070000000, "total": 3.5, "upx": [1.0] * 8,
+         "char": {"name": "Unpriced Flasks", "cls": "Ranger", "asc": "Deadeye", "level": 80, "items": items}}
+    sid = client.post("/v1/share", json={"payload": _packed(p), "list": True}).json()["id"]
+    main._recent["at"] = 0.0
+    assert sid in [r["id"] for r in client.get("/v1/recent", headers={"Origin": "https://dev.costofexile.com"}).json()["rows"]]
