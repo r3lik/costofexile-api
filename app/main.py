@@ -90,6 +90,7 @@ class Item(BaseModel):
 class QueryIn(BaseModel):
     league: str = Field(max_length=60)
     item: Item
+    peek: bool = False    # a listing someone is looking at, not gear they wear: leave it out of the worn-gear counts
 
 
 class BatchIn(BaseModel):
@@ -268,7 +269,8 @@ def query(body: QueryIn, req: Request):
         raise HTTPException(503, "Stat list not loaded yet.")
     q = build_query(body.item.model_dump(), stats, market=market, league=body.league, trying=trying(req))
     a = answer(q, body.item.base, body.league, trying(req))
-    worn(body.league, q["category"], body.item)
+    if not body.peek:
+        worn(body.league, q["category"], body.item)
     return {**a, "matched": [m["line"] for m in q["matched"]], "unmatched": q["unmatched"],
             "category": q["category"], "filters": q["filters"], "own": q["own"],
             "strict": q["strict"], "loose": q["loose"], "widest": q["widest"], "ceil": q["ceil"],

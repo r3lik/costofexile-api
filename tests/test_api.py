@@ -1202,3 +1202,14 @@ def test_recently_priced_list_ignores_unpriced_flasks_and_charms(client):
     sid = client.post("/v1/share", json={"payload": _packed(p), "list": True}).json()["id"]
     main._recent["at"] = 0.0
     assert sid in [r["id"] for r in client.get("/v1/recent", headers={"Origin": "https://dev.costofexile.com"}).json()["rows"]]
+
+
+def test_query_peek_leaves_worn_gear_counts_alone(client, monkeypatch):
+    """The site asks for a listing's searches (to open exactly it on the trade site): that is not worn gear."""
+    import app.main as main
+    seen = []
+    monkeypatch.setattr(main, "worn", lambda *a: seen.append(a))
+    item = {"base": "Sapphire Ring", "rarity": "rare", "mods": ["+85 to maximum Life", "+30% to Fire Resistance", "+25% to Cold Resistance"]}
+    r = client.post("/v1/query", json={"league": "Standard", "item": item, "peek": True})
+    assert r.status_code == 200 and seen == []
+    assert client.post("/v1/query", json={"league": "Standard", "item": item}).status_code == 200 and len(seen) == 1
