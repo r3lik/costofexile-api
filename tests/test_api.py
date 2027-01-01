@@ -947,7 +947,8 @@ def test_life_res_es_counts_an_armour_pieces_whole_energy_shield(client):
 def test_promoted_trials_apply_on_the_live_site(client):
     """Every trial is promoted (2026-12-27): costofexile.com searches and prices exactly as the testing sites do."""
     import app.stats as S
-    assert S.LIVE == set(S.ALL) - {"life"} == {"tight", "widen", "jewel", "fair", "keep", "defs", "agree", "chaos", "charms"}   # chaos, charms: promoted 2026-12-31
+    S.EXPERIMENTS["life"] = S.ALL["life"]          # (the fixture holds it back for the older tests)
+    assert S.LIVE == set(S.ALL) == {"tight", "widen", "jewel", "fair", "keep", "defs", "agree", "chaos", "charms", "life"}   # chaos, charms: promoted 2026-12-31
     ask = lambda o, it: client.post("/v1/query", json={"league": "Standard", "item": it}, headers={"Origin": o} if o else {}).json()
     before = ask("https://costofexile.com", HOOD)
     S.PROMOTED = S.LIVE
