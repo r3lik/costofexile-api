@@ -283,6 +283,9 @@ EXPERIMENTS: dict[str, str] = {
     "chaos": "An item with chaos resistance is only compared with items that have it: the total is required in every "
              "search (at the usual 80% of the roll, no upper limit), where it used to be one of the mods a listing "
              "could miss. A belt with 22% chaos resistance was priced from belts without any.",
+    "life": "An item with maximum life is only compared with items that have life: the total is required in every "
+            "search (at the usual 80% of the roll, no upper limit), where it used to be one of the mods a listing "
+            "could miss.",
     "charms": "A belt with 2 or more charm slots is only compared with belts that have at least as many, in every "
               "search: the implicit and any '+1 Charm Slot' mod are added up. Charm slots make or break a belt, and "
               "they were not searched at all.",
@@ -431,6 +434,10 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     # Trial "chaos" (see EXPERIMENTS): the chaos-resistance total is required like a key mod, but with no upper
     # limit: more chaos resistance is the same kind of item, where 35% movement speed is not 25%.
     must = [m for m in first if m["ids"] == [PSEUDO[X][0]]] if "chaos" in trying else []
+    # Trial "life" (see EXPERIMENTS): the same for maximum life. An item with life is only compared with items
+    # that have life; it was one of the mods a listing could miss.
+    must_life = [m for m in first if m["ids"] == [PSEUDO["life"][0]]] if "life" in trying else []
+    must = must + must_life
     keys = keys + must
     core = first + rest + later
     if keys:
@@ -604,8 +611,10 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
     if charm:         # ... and its charm slots
         keyed.append({"ids": ["charm-slots"], "value": charm["slots"], "line": "charm slots"})
         shown.insert(0, {"text": f"{charm['slots']} Charm Slots or more", "min": charm["slots"], "pseudo": False, "level": False, "key": True, "charms": True})
-    if must:          # a different search: its prices get their own key
+    if [m for m in must if m not in must_life]:          # a different search: its prices get their own key
         keyed.append({"ids": ["need-chaos"], "value": None, "line": "chaos required"})
+    if must_life:
+        keyed.append({"ids": ["need-life"], "value": None, "line": "life required"})
     if jewel_all:     # a different search: its prices get their own key
         keyed.append({"ids": ["all-mods"], "value": None, "line": "all mods"})
     return {"strict": strict, "loose": loose, "widest": widest, "ceil": ceil, "tight": tight, "mid": mid, "widen": wide_step, "own": own, "matched": keyed, "unmatched": unmatched,

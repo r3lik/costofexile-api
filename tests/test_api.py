@@ -22,6 +22,8 @@ def client(tmp_path, monkeypatch):
     import app.main as main
     import app.stats as S
     S.LIVE, S.PROMOTED = S.PROMOTED, frozenset()   # the tests exercise the trial mechanism: nothing is promoted unless a test says so
+    S.ALL = dict(S.EXPERIMENTS)
+    S.EXPERIMENTS.pop("life", None)                # added after the tests below were written: its own test puts it back
     main.stats.load()
     return TestClient(main.app)
 
@@ -945,7 +947,7 @@ def test_life_res_es_counts_an_armour_pieces_whole_energy_shield(client):
 def test_promoted_trials_apply_on_the_live_site(client):
     """Every trial is promoted (2026-12-27): costofexile.com searches and prices exactly as the testing sites do."""
     import app.stats as S
-    assert S.LIVE == set(S.EXPERIMENTS) == {"tight", "widen", "jewel", "fair", "keep", "defs", "agree", "chaos", "charms"}   # chaos, charms: promoted 2026-12-31
+    assert S.LIVE == set(S.ALL) - {"life"} == {"tight", "widen", "jewel", "fair", "keep", "defs", "agree", "chaos", "charms"}   # chaos, charms: promoted 2026-12-31
     ask = lambda o, it: client.post("/v1/query", json={"league": "Standard", "item": it}, headers={"Origin": o} if o else {}).json()
     before = ask("https://costofexile.com", HOOD)
     S.PROMOTED = S.LIVE
@@ -1213,3 +1215,43 @@ def test_query_peek_leaves_worn_gear_counts_alone(client, monkeypatch):
     r = client.post("/v1/query", json={"league": "Standard", "item": item, "peek": True})
     assert r.status_code == 200 and seen == []
     assert client.post("/v1/query", json={"league": "Standard", "item": item}).status_code == 200 and len(seen) == 1
+
+
+def test_life_is_required_in_every_search_on_trial():
+    """An item with life was compared with items without it: the life total was one of the mods a listing could
+    miss. Trial "life": required in every search, at the usual share of the roll and with no upper limit."""
+    from app.stats import StatIndex, build_query
+    ix = StatIndex(Path("/nonexistent"), "t")
+    ix._build({"result": [{"id": "explicit", "entries": [
+        {"id": "explicit.chaos", "text": "#% to Chaos Resistance", "type": "explicit"},
+        {"id": "explicit.fire", "text": "#% to Fire Resistance", "type": "explicit"},
+        {"id": "explicit.life", "text": "# to maximum Life", "type": "explicit"},
+        {"id": "explicit.str", "text": "# to Strength", "type": "explicit"},
+        {"id": "explicit.ar", "text": "# to Armour", "type": "explicit"},
+        {"id": "explicit.flask", "text": "#% increased Flask Life Recovery rate", "type": "explicit"}]}]})
+    belt = {"base": "Ornate Belt", "mods": ["+22% to Chaos Resistance", "+126 to Armour", "+166 to maximum Life",
+                                            "20% increased Flask Life Recovery rate", "+33 to Strength", "+24% to Fire Resistance"]}
+    LF, CH = "pseudo.pseudo_total_life", "pseudo.pseudo_total_chaos_resistance"
+    before, q = build_query(belt, ix, trying=frozenset({"chaos", "tight"})), build_query(belt, ix, trying=frozenset({"chaos", "tight", "life"}))
+    for k in ("strict", "loose", "widest", "tight", "mid", "ceil"):
+        ands = [g["filters"][0] for g in q[k]["query"]["stats"] if g["type"] == "and"]
+        mine = [f for f in ands if f["id"] == LF]
+        assert len(mine) == 1 and "max" not in mine[0]["value"] and 0 < mine[0]["value"]["min"] <= 166, k
+        assert len([f for f in ands if f["id"] == CH]) == 1, k                      # chaos stays required beside it
+        pooled = [f["id"] for g in q[k]["query"]["stats"] if g["type"] == "count" for f in g["filters"]]
+        assert LF not in pooled, k
+    assert q["ceil"]["query"]["stats"] and [f for g in q["ceil"]["query"]["stats"] for f in g["filters"] if f["id"] == LF][0]["value"]["min"] == 166
+    ids = lambda r: [m["ids"] for m in r["matched"]]
+    assert ["need-life"] in ids(q) and ["need-life"] not in ids(before) and ["need-chaos"] in ids(q)   # its prices get their own key
+    nolife = {**belt, "mods": [m for m in belt["mods"] if "maximum Life" not in m]}   # no life: nothing changes
+    assert build_query(nolife, ix, trying=frozenset({"chaos", "life"})) == build_query(nolife, ix, trying=frozenset({"chaos"}))
+
+
+def test_life_trial_reaches_the_testing_sites_only(client):
+    import app.stats as S
+    S.EXPERIMENTS["life"] = S.ALL["life"]
+    ask = lambda origin: client.post("/v1/query", json={"league": "Standard", "item": BAND}, headers={"Origin": origin}).json()
+    live, beta = ask("https://costofexile.com"), ask("https://beta.costofexile.com")
+    has = lambda r, k: any(g["type"] == "and" and g["filters"][0]["id"] == "pseudo.pseudo_total_life" for g in r[k]["query"]["stats"])
+    assert has(beta, "strict") and has(beta, "loose") and has(beta, "widest") and has(beta, "ceil")
+    assert not has(live, "strict") and beta["key_trial"] != live["key"]
