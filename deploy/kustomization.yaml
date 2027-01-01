@@ -15,4 +15,4 @@ images:
   # bump this after each image build (CI prints the digest); pinning by digest means the cluster
   # runs exactly the image that was tested, even if the tag is moved later
   - name: ghcr.io/r3lik/costofexile-api
-    digest: sha256:4245c7993d40a68f041829c933b9e769b63aa82b069adf1b538b86d3c6afab0f   # built by GitHub Actions (image.yml); bump after each build
+    digest: sha256:d01066c2a6f033d4c4db21c49c30088b480b77b568f5ca7d8564b9a29ec49c51   # built by GitHub Actions (image.yml); bump after each build
