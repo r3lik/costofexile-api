@@ -162,6 +162,18 @@ def equipped(item: dict) -> dict:
     return item_stats(item["base"], own_lines(item), max(item.get("quality") or 0, TRADE_Q), runes=item.get("rmods") or [])
 
 
+def implicit_ids(index, raw) -> tuple[list, float | None]:
+    """The trade site's implicit stat ids for one implicit line, and its number when it has exactly one.
+    ([], None) when the trade site doesn't list the line as an implicit: it can't be searched."""
+    if index is None:
+        return [], None
+    t, nums = template(plain(raw).strip())
+    ids = index.by_kind.get("implicit", {}).get(t)
+    if ids:
+        return list(ids), (nums[0] if len(nums) == 1 else None)
+    return list((index.lit.get("implicit", {}).get(t) or ([],))[0]), None
+
+
 def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res: bool, no_uniques: bool = False, index=None,
           same_type: bool = True, same_base: bool = False, keep_imp: list | None = None) -> dict:
     """The trade search for one slot. gain = 0.2 for 'at least +20%'. budget_ex = max price in exalted equivalent.
@@ -235,10 +247,7 @@ def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res:
     if index is not None:
         seen = set()
         for raw in (keep_imp or [])[:6]:
-            t, nums = template(plain(raw).strip())
-            ids, v = index.by_kind.get("implicit", {}).get(t), nums[0] if len(nums) == 1 else None
-            if not ids:
-                ids, v = (index.lit.get("implicit", {}).get(t) or ([],))[0], None
+            ids, v = implicit_ids(index, raw)
             if not ids or tuple(ids) in seen:
                 continue
             seen.add(tuple(ids))

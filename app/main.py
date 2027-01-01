@@ -393,6 +393,17 @@ def own(body: OwnIn, req: Request):
     return {"own": [own_defences(it.model_dump()) for it in body.items]}
 
 
+class ImplicitsIn(BaseModel):
+    lines: list[str] = Field(max_length=60)
+
+
+@app.post("/v1/upgrades/implicits")
+def upgrade_implicits(body: ImplicitsIn, req: Request):
+    """Which of these implicit lines the trade site can search for: the page offers "keep this implicit" only for those."""
+    limit(req, 60, 60)
+    return {"ok": [bool(upgrades.implicit_ids(stats, str(l)[:200])[0]) for l in body.lines]}
+
+
 @app.post("/v1/upgrades/score")
 def upgrade_score(body: ScoreIn, req: Request):
     limit(req, 120, 60)

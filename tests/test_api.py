@@ -1348,3 +1348,11 @@ def test_upgrades_can_keep_the_equipped_items_implicits():
     assert "type" not in on["query"]["query"]                                        # the implicit, not the base type
     unset = U.build({**ring, "base": "Unset Ring"}, "life", 0.1, None, True, index=ix, keep_imp=["Grants 1 additional Skill Slot"])
     assert [f for f in ands(unset) if f["id"] == "implicit.slot"] == [{"id": "implicit.slot", "disabled": False}]
+
+
+def test_which_implicits_can_be_searched(client):
+    import app.main as main
+    imp = main.stats.by_kind.setdefault("implicit", {})
+    imp["#% to Cold Resistance"] = ["implicit.cold"]
+    r = client.post("/v1/upgrades/implicits", json={"lines": ["+30% to Cold Resistance", "Mark Skills have +1 to Limit"]})
+    assert r.status_code == 200 and r.json() == {"ok": [True, False]}
