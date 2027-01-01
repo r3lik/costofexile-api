@@ -48,7 +48,7 @@ from .history import PriceHistory
 from .graveyard import Graveyard
 from .shares import ShareStore
 from . import preview
-from .stats import CATEGORIES, MID_BELOW, TIGHT_FROM, WIDEN_BELOW, WIDEN_MAX, StatIndex, build_query, own_defences
+from .stats import CATEGORIES, MID_BELOW, TIGHT_FROM, WIDEN_BELOW, WIDEN_MAX, StatIndex, build_query, own_defences, template
 from .market import Market
 from . import upgrades
 
@@ -314,6 +314,7 @@ def market_add(body: MarketIn, req: Request):
     cat = CATEGORIES.get(body.base)
     if not cat:
         return {"stored": 0}
+    market.learn_tiers(cat, body.listings)
     gone = market.track(body.league, f"{body.key}|{body.mode or 'strict'}", body.listings) if body.key else 0
     return {"stored": market.add(body.league, cat, body.grp, body.listings), "gone": gone}
 
@@ -391,6 +392,35 @@ def own(body: OwnIn, req: Request):
     ask a search for, such as uniques."""
     limit(req, 30, 60)
     return {"own": [own_defences(it.model_dump()) for it in body.items]}
+
+
+class TierItem(BaseModel):
+    base: str = Field(max_length=80)
+    mods: list[str] = Field(default_factory=list, max_length=20)
+
+
+class TiersIn(BaseModel):
+    items: list[TierItem] = Field(max_length=40)
+
+
+@app.post("/v1/tiers")
+def mod_tiers(body: TiersIn, req: Request):
+    """The tier of each mod on these items ({t: "P2", m: its roll ranges, l: item level it needs}), or null where
+    it isn't known yet: the table is learned from the listings helpers read."""
+    limit(req, 30, 60)
+    out = []
+    for it in body.items:
+        cat, row = CATEGORIES.get(it.base), []
+        for line in it.mods:
+            m = stats.match(str(line)[:200])
+            if not m or not m.get("nums"):
+                row.append(None)
+                continue
+            t = template(m["line"])[0]
+            ids = list(m["ids"]) + [i for k in ("explicit", "fractured", "desecrated") for i in getattr(stats, "local", {}).get(k, {}).get(t, [])]
+            row.append(market.tier_of(cat, list(dict.fromkeys("stat_" + i.split("stat_")[-1] for i in ids if "stat_" in i)), m["nums"]))
+        out.append(row)
+    return {"tiers": out}
 
 
 class ImplicitsIn(BaseModel):

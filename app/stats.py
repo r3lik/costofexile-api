@@ -154,6 +154,14 @@ class StatIndex:
                 ids = idx.setdefault(e["type"], {}).setdefault(e["text"], [])
                 if e["id"] not in ids:
                     ids.append(e["id"])
+        # A few stat texts keep a "+" before the number in mid-sentence ("Mark Skills have +# to Limit"), which a
+        # mod line's template never has: such mods matched nothing (a bow's implicit could not be searched).
+        for texts in idx.values():
+            for text, ids in list(texts.items()):
+                if "+#" in text:
+                    for i in ids:
+                        if i not in texts.setdefault(text.replace("+#", "#"), []):
+                            texts[text.replace("+#", "#")].append(i)
         self.by_kind = idx
         # Armour and weapons carry LOCAL versions of some mods (they change the item's own evasion, armour, attack
         # speed...). The trade site lists those as separate stats, "#% increased Evasion Rating (Local)". Item text

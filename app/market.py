@@ -54,6 +54,9 @@ UNWANTED = 0.5          # half as often or less: players drop it
 TAG2, TAG1 = re.compile(r"\[[^\]|]*\|([^\]]*)\]"), re.compile(r"\[([^\]|]*)\]")
 
 
+TIER_RE, STAT_RE = re.compile(r"^[PS]\d{1,2}$"), re.compile(r"^stat_\d{1,12}$")
+
+
 def tmpl(line: str) -> str:
     """'+30% to [Resistances|Fire Resistance]' -> '#% to Fire Resistance' (trade tags stripped; the shape
     stats.template gives)."""
@@ -90,6 +93,8 @@ class Market:
                 first REAL NOT NULL, last REAL NOT NULL, PRIMARY KEY (league, key, iid));
             CREATE TABLE IF NOT EXISTS gone (league TEXT NOT NULL, key TEXT NOT NULL, iid TEXT NOT NULL, div REAL NOT NULL,
                 at REAL NOT NULL, stayed REAL NOT NULL, PRIMARY KEY (league, key, iid));
+            CREATE TABLE IF NOT EXISTS tiers (cat TEXT NOT NULL, stat TEXT NOT NULL, tier TEXT NOT NULL, mags TEXT NOT NULL,
+                level INTEGER, seen INTEGER NOT NULL, PRIMARY KEY (cat, stat, tier, mags));
             CREATE TABLE IF NOT EXISTS worn (league TEXT NOT NULL, cat TEXT NOT NULL, wid TEXT NOT NULL, mods TEXT NOT NULL,
                 day INTEGER NOT NULL, PRIMARY KEY (league, wid));
             CREATE TABLE IF NOT EXISTS demand (league TEXT NOT NULL, cat TEXT NOT NULL, mod TEXT NOT NULL, worn REAL NOT NULL,
@@ -98,6 +103,48 @@ class Market:
             self.db.commit()
         self.cache: dict[str, dict[str, dict[str, tuple[float, int]]]] = {}   # league -> cat -> mod -> (lift, n)
         self._load_learned()
+        self.tiers: dict = {}
+        with self.lock:
+            for cat, stat, tier, mags, level, seen in self.db.execute("SELECT cat, stat, tier, mags, level, seen FROM tiers"):
+                self.tiers.setdefault((cat, stat), {})[(tier, mags)] = [level, seen]
+
+    # --- mod tiers ---
+    # The trade site names each rolled mod's tier ("P3" = third-best prefix, "S1" = best suffix) with the range it
+    # rolls in. Helpers send that with the listings they read; kept per item category, it tells the tier of a mod
+    # on a character's own gear, which a build code does not carry. Game data only: nothing about a listing is kept.
+    def learn_tiers(self, cat: str, listings: list[dict]) -> int:
+        rows = []
+        for l in listings[:30]:
+            tm = l.get("tm") if isinstance(l.get("tm"), dict) else {}
+            for k in ("e", "f", "d"):
+                for x in (tm.get(k) or [])[:20] if isinstance(tm.get(k), list) else []:
+                    if not isinstance(x, dict) or not TIER_RE.match(str(x.get("t") or "")) or not STAT_RE.match(str(x.get("h") or "")):
+                        continue
+                    m = x.get("m")
+                    if not (isinstance(m, list) and 1 <= len(m) <= 4 and all(isinstance(r, list) and len(r) == 2 and all(isinstance(v, (int, float)) and abs(v) < 1e6 for v in r) and r[0] <= r[1] for r in m)):
+                        continue
+                    lv = x.get("l") if isinstance(x.get("l"), int) and 0 < x["l"] <= 100 else None
+                    rows.append((cat, x["h"], x["t"], json.dumps(m, separators=(",", ":")), lv))
+        new = 0
+        with self.lock:
+            for cat_, stat, tier, mags, lv in rows:
+                e = self.tiers.setdefault((cat_, stat), {}).setdefault((tier, mags), [lv, 0])
+                new += e[1] == 0
+                e[1] += 1
+                self.db.execute("INSERT INTO tiers VALUES (?,?,?,?,?,1) ON CONFLICT(cat, stat, tier, mags) DO UPDATE SET seen = seen + 1", (cat_, stat, tier, mags, lv))
+            if rows:
+                self.db.commit()
+        return new
+
+    def tier_of(self, cat: str | None, stats: list[str], nums: list[float]) -> dict | None:
+        """The tier whose roll range holds these numbers, for any of the mod's stat ids. The most often seen wins."""
+        best = None
+        for s in stats:
+            for (tier, mags), (level, seen) in self.tiers.get((cat, s), {}).items():
+                m = json.loads(mags)
+                if len(m) == len(nums) and all(lo - 1e-9 <= n <= hi + 1e-9 for n, (lo, hi) in zip(nums, m)) and (best is None or seen > best[0]):
+                    best = (seen, {"t": tier, "m": m, "l": level})
+        return best[1] if best else None
 
     # --- collecting ---
     def add(self, league: str, cat: str, grp: str, listings: list[dict]) -> int:

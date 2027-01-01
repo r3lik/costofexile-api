@@ -1356,3 +1356,28 @@ def test_which_implicits_can_be_searched(client):
     imp["#% to Cold Resistance"] = ["implicit.cold"]
     r = client.post("/v1/upgrades/implicits", json={"lines": ["+30% to Cold Resistance", "Mark Skills have +1 to Limit"]})
     assert r.status_code == 200 and r.json() == {"ok": [True, False]}
+
+
+def test_mod_tiers_are_learned_from_listings_and_told_for_worn_gear(client):
+    """A build code carries no tiers. Helpers send each listed mod's tier and roll range; the tier of a worn mod is
+    the one whose range holds its value, for the same kind of item."""
+    import app.main as main
+    sid = "stat_" + main.stats.match("+85 to maximum Life")["ids"][0].split("stat_")[-1]
+    ask = lambda base="Gold Ring": client.post("/v1/tiers", json={"items": [{"base": base, "mods": ["+85 to maximum Life", "+129 to maximum Life", "Some unknown line"]}]}).json()["tiers"][0]
+    assert ask() == [None, None, None]                                              # nothing learned yet
+    listing = {"iid": "a1", "base": "Gold Ring", "div": 1, "mods": {"e": ["+90 to maximum Life"]},
+               "tm": {"e": [{"t": "S3", "h": sid, "l": 38, "m": [[80, 99]]}, {"t": "bogus", "h": sid, "m": [[1, 2]]}, {"t": "S1", "h": sid, "l": 65, "m": [[120, 139]]},
+                            {"t": "S9", "h": "not-a-stat", "m": [[1, 2]]}, {"t": "S8", "h": sid, "m": [[5, 1]]}]}}
+    r = client.post("/v1/market", json={"league": "Standard", "base": "Gold Ring", "grp": "g1", "listings": [listing]})
+    assert r.status_code == 200
+    assert ask() == [{"t": "S3", "m": [[80, 99]], "l": 38}, {"t": "S1", "m": [[120, 139]], "l": 65}, None]
+    assert ask("Drakeskin Boots") == [None, None, None]                             # tiers are kept per kind of item
+    assert len(main.market.tiers[("accessory.ring", sid)]) == 2                     # the malformed entries were dropped
+
+
+def test_a_stat_text_with_a_plus_before_its_number_is_matched():
+    from app.stats import StatIndex
+    ix = StatIndex(Path("/nonexistent"), "t")
+    ix._build({"result": [{"id": "implicit", "entries": [{"id": "implicit.mark", "text": "Mark Skills have +# to Limit", "type": "implicit"}]}]})
+    from app.upgrades import implicit_ids
+    assert implicit_ids(ix, "Mark Skills have +1 to Limit") == (["implicit.mark"], 1.0)
