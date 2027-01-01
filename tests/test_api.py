@@ -1277,44 +1277,41 @@ def test_upgrades_for_other_goals_keep_life(client):
 
 def test_an_endgame_items_implicits_are_required_in_every_search():
     """Issue 1: a greatsword wanted for its implicit was priced from every two-handed sword. The implicits are
-    required in every search, but only on endgame items (level requirement or character level 65+)."""
+    required in every search, but only on endgame weapons and armour (level requirement or character level 65+).
+    Rings, amulets and belts are left out: their stats matter, their base little."""
     from app.stats import StatIndex, build_query
     ix = StatIndex(Path("/nonexistent"), "t")
     ix._build({"result": [
-        {"id": "implicit", "entries": [{"id": "implicit.cold", "text": "#% to Cold Resistance", "type": "implicit"},
-                                       {"id": "implicit.slot", "text": "Grants 1 additional Skill Slot", "type": "implicit"},
-                                       {"id": "implicit.charm", "text": "Has # Charm Slot", "type": "implicit"}]},
+        {"id": "implicit", "entries": [{"id": "implicit.mark", "text": "#% increased Effect of your Mark Skills", "type": "implicit"},
+                                       {"id": "implicit.cold", "text": "#% to Cold Resistance", "type": "implicit"},
+                                       {"id": "implicit.slot", "text": "Grants 1 additional Skill Slot", "type": "implicit"}]},
         {"id": "explicit", "entries": [
             {"id": "explicit.cold", "text": "#% to Cold Resistance", "type": "explicit"},
             {"id": "explicit.fire", "text": "#% to Fire Resistance", "type": "explicit"},
             {"id": "explicit.life", "text": "# to maximum Life", "type": "explicit"},
             {"id": "explicit.str", "text": "# to Strength", "type": "explicit"},
-            {"id": "explicit.ev", "text": "# to Evasion Rating", "type": "explicit"},
+            {"id": "explicit.ev", "text": "#% increased Evasion Rating", "type": "explicit"},
             {"id": "explicit.ld", "text": "#% increased Lightning Damage", "type": "explicit"}]}]})
-    ring = {"base": "Sapphire Ring", "clvl": 90, "imp": ["+30% to Cold Resistance", "Mark Skills have +1 to Limit"],
-            "mods": ["27% increased Lightning Damage", "+208 to Evasion Rating", "+129 to maximum Life", "+30 to Strength", "+24% to Fire Resistance"]}
+    vest = {"base": "Strider Vest", "clvl": 90, "imp": ["20% increased Effect of your Mark Skills", "Mark Skills have +1 to Limit"],
+            "mods": ["90% increased Evasion Rating", "+129 to maximum Life", "+30 to Strength", "+24% to Fire Resistance", "+33% to Cold Resistance"]}
     T = frozenset({"tight", "widen", "imp"})
-    q, off = build_query(ring, ix, trying=T), build_query(ring, ix, trying=T - {"imp"})
-    for k, lo in (("strict", 24), ("loose", 24), ("widest", 24), ("mid", 24), ("tight", 27), ("ceil", 30)):
+    q, off = build_query(vest, ix, trying=T), build_query(vest, ix, trying=T - {"imp"})
+    for k, lo in (("strict", 16), ("loose", 16), ("widest", 16), ("mid", 16), ("tight", 18), ("ceil", 20)):
         if off[k] is None:
             assert q[k] is None, k
             continue
-        mine = [g["filters"][0] for g in q[k]["query"]["stats"] if g["type"] == "and" and g["filters"][0]["id"] == "implicit.cold"]
-        assert mine == [{"id": "implicit.cold", "value": {"min": lo}, "disabled": False}], k
+        mine = [g["filters"][0] for g in q[k]["query"]["stats"] if g["type"] == "and" and g["filters"][0]["id"] == "implicit.mark"]
+        assert mine == [{"id": "implicit.mark", "value": {"min": lo}, "disabled": False}], k
         assert len(q[k]["query"]["stats"]) == len(off[k]["query"]["stats"]) + 1, k     # the unlisted line adds nothing
     assert q["strict"] is not None and q["ceil"] is not None
-    assert [f["text"] for f in q["filters"] if f.get("imp")] == ["Implicit: +30% to Cold Resistance"]
+    assert [f["text"] for f in q["filters"] if f.get("imp")] == ["Implicit: 20% increased Effect of your Mark Skills"]
     assert q["matched"] != off["matched"]                                               # its prices get their own key
     # not an endgame item: nothing changes. Either the item's requirement or the wearer's level makes it one.
-    assert build_query({**ring, "clvl": 40}, ix, trying=T) == build_query({**ring, "clvl": 40}, ix, trying=T - {"imp"})
-    assert build_query({**ring, "clvl": None}, ix, trying=T)["matched"] == off["matched"]
-    assert build_query({**ring, "clvl": None, "req": 65}, ix, trying=T)["matched"] == q["matched"]
-    # an implicit without a number is required as it is; a belt's charm slots keep their own rule
-    unset = {**ring, "base": "Unset Ring", "imp": ["Grants 1 additional Skill Slot"]}
-    g = [g["filters"][0] for g in build_query(unset, ix, trying=T)["strict"]["query"]["stats"] if g["type"] == "and" and g["filters"][0]["id"] == "implicit.slot"]
-    assert g == [{"id": "implicit.slot", "disabled": False}]
-    belt = {**ring, "base": "Ornate Belt", "imp": ["Has 1 Charm Slot"]}
-    assert build_query(belt, ix, trying=T)["matched"] == build_query(belt, ix, trying=T - {"imp"})["matched"]
-    # flasks, charms and jewels are left alone
-    jewel = {**ring, "base": "Emerald"}
-    assert build_query(jewel, ix, trying=T) == build_query(jewel, ix, trying=T - {"imp"})
+    assert build_query({**vest, "clvl": 40}, ix, trying=T) == build_query({**vest, "clvl": 40}, ix, trying=T - {"imp"})
+    assert build_query({**vest, "clvl": None}, ix, trying=T)["matched"] == off["matched"]
+    assert build_query({**vest, "clvl": None, "req": 65}, ix, trying=T)["matched"] == q["matched"]
+    # rings, amulets, belts and jewels are left alone
+    for base, imp in (("Sapphire Ring", "+30% to Cold Resistance"), ("Unset Ring", "Grants 1 additional Skill Slot"), ("Jade Amulet", "+30% to Cold Resistance"),
+                      ("Ornate Belt", "+30% to Cold Resistance"), ("Emerald", "+30% to Cold Resistance")):
+        it = {**vest, "base": base, "imp": [imp], "mods": vest["mods"][1:]}
+        assert build_query(it, ix, trying=T) == build_query(it, ix, trying=T - {"imp"}), base

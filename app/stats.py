@@ -289,7 +289,7 @@ EXPERIMENTS: dict[str, str] = {
             "could miss.",
     "imp": "An endgame item's implicits (level requirement or character level 65+) are required in every search (at the usual 80% of the roll, no upper limit), so it is "
            "compared with bases that share them. A base wanted for its implicit was priced from every base in its "
-           "category. Weapons, armour and jewellery.",
+           "category. Weapons and armour; not rings, amulets or belts, whose stats matter more than their base.",
     "charms": "A belt with 2 or more charm slots is only compared with belts that have at least as many, in every "
               "search: the implicit and any '+1 Charm Slot' mod are added up. Charm slots make or break a belt, and "
               "they were not searched at all.",
@@ -623,13 +623,13 @@ def build_query(item: dict, index: StatIndex, roll: float = 0.8, max_mods: int =
         keyed.append({"ids": ["all-mods"], "value": None, "line": "all mods"})
     # Rule "imp" (see EXPERIMENTS): the item's implicits are required in every search, at the usual share of the
     # roll and with no upper limit. A base is often wanted for its implicit (a player's greatsword was priced at
-    # half of what that base sells for, from other two-handed swords). Weapons, armour and jewellery only; a belt's
-    # charm slots have their own rule; a line the trade site doesn't list as an implicit (a corruption's
+    # half of what that base sells for, from other two-handed swords). Weapons and armour only; a line the trade site doesn't list as an implicit (a corruption's
     # enchantment) is left out.
     # Endgame items only (the owner's rule): the item needs level IMP_FROM or more, or its wearer has reached it.
     # While levelling a base's implicit matters little and same-implicit listings are few.
     endgame = max(item.get("req") or 0, item.get("clvl") or 0) >= IMP_FROM
-    if "imp" in trying and endgame and str(cat or "").startswith(("weapon.", "armour.", "accessory.")):
+    # Not rings, amulets or belts (the owner's rule): their base matters little next to their stats.
+    if "imp" in trying and endgame and str(cat or "").startswith(("weapon.", "armour.")):
         imps = []
         for raw in (item.get("imp") or [])[:6]:
             s = str(raw).strip()
