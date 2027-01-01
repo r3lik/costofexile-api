@@ -163,7 +163,7 @@ def equipped(item: dict) -> dict:
 
 
 def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res: bool, no_uniques: bool = False, index=None,
-          same_type: bool = True) -> dict:
+          same_type: bool = True, same_base: bool = False) -> dict:
     """The trade search for one slot. gain = 0.2 for 'at least +20%'. budget_ex = max price in exalted equivalent.
     Returns "alts": the same search in up to three forms, best first. The page uses the first and moves to the next
     only if the trade site refuses one: "bare" (strongest first, runes left out), "best" (strongest first by the
@@ -238,7 +238,8 @@ def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res:
         filters["trade_filters"] = {"filters": {"price": {"max": round(budget_ex, 1)}}}   # exalted orb equivalent
     def whole_query(gs: list, ands: list) -> dict:
         q = {"status": {"option": "available"}, "filters": filters, "stats": gs + ([{"type": "and", "filters": ands}] if ands else [])}
-        if not cat:
+        # same_base: the player asked to keep a ring's or amulet's base type (its implicit); other slots ignore it
+        if not cat or (same_base and cat in ("accessory.ring", "accessory.amulet")):
             q["type"] = item["base"]
         return q
     query = whole_query(groups, stats)

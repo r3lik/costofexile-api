@@ -1315,3 +1315,15 @@ def test_an_endgame_items_implicits_are_required_in_every_search():
                       ("Ornate Belt", "+30% to Cold Resistance"), ("Emerald", "+30% to Cold Resistance")):
         it = {**vest, "base": base, "imp": [imp], "mods": vest["mods"][1:]}
         assert build_query(it, ix, trying=T) == build_query(it, ix, trying=T - {"imp"}), base
+
+
+def test_upgrades_can_keep_a_ring_or_amulets_base_type(client):
+    ring = {"base": "Sapphire Ring", "rarity": "rare", "mods": ["+85 to maximum Life", "+30% to Fire Resistance"]}
+    ask = lambda item, **kw: client.post("/v1/upgrades/query", json={"league": "Standard", "item": item, "goal": "life", "gain": 0.1, **kw}).json()
+    assert "type" not in ask(ring)["query"]["query"]
+    r = ask(ring, same_base=True)
+    assert all(a["query"]["query"]["type"] == "Sapphire Ring" for a in r["alts"])
+    assert r["query"]["query"]["filters"]["type_filters"]["filters"]["category"] == {"option": "accessory.ring"}
+    assert ask({**ring, "base": "Jade Amulet"}, same_base=True)["query"]["query"]["type"] == "Jade Amulet"
+    boots = {"base": "Drakeskin Boots", "rarity": "rare", "mods": ["25% increased Movement Speed", "+80 to maximum Life"]}
+    assert "type" not in ask(boots, same_base=True)["query"]["query"]          # only rings and amulets
