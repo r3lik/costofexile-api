@@ -37,6 +37,8 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
 
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -65,6 +67,16 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="CostofExile API", docs_url=None, redoc_url=None, lifespan=lifespan)
+
+
+@app.exception_handler(RequestValidationError)
+async def refused(req: Request, exc: RequestValidationError):
+    """A refused request says why in the log (which field, which rule; never the value): the market feed was
+    refused for a week without a trace."""
+    print(f"refused: {req.url.path} " + "; ".join(f"{'.'.join(map(str, e.get('loc', ())))[:80]} {e.get('type')} {e.get('ctx') or ''}" for e in exc.errors()[:6]), flush=True)
+    return await request_validation_exception_handler(req, exc)
+
+
 app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["GET", "POST"], allow_headers=["Content-Type", "Authorization"])
 stats = StatIndex(DATA / "stats.json", UA)
 prices = PriceCache(DATA / "prices.sqlite", ttl=int(float(os.environ.get("COST_TTL_H", "24")) * 3600))
@@ -300,17 +312,27 @@ def query_batch(body: BatchIn, req: Request):
 class MarketIn(BaseModel):
     league: str = Field(max_length=80)
     base: str = Field(max_length=80)
-    grp: str = Field(min_length=1, max_length=80)          # the trade search id: its listings are compared together
-    listings: list[dict] = Field(default_factory=list, max_length=30)
+    # Loose on purpose: a report that is a little off (a longer search id, a few listings too many, an odd entry)
+    # is trimmed below, not refused. Strict limits here once threw away every report for a week.
+    grp: str = Field(min_length=1, max_length=300)         # the trade search id: its listings are compared together
+    listings: list = Field(default_factory=list, max_length=200)
     # pricing searches only (cheapest first): the item's price key and which search ran, to notice listings that leave
-    key: Optional[str] = Field(default=None, min_length=16, max_length=40)
-    mode: Optional[str] = Field(default=None, max_length=10)
+    key: Optional[str] = Field(default=None, max_length=120)
+    mode: Optional[str] = Field(default=None, max_length=40)
 
 
 @app.post("/v1/market")
 def market_add(body: MarketIn, req: Request):
     """Listings a player's trade search saw (item + price only), to learn which mods move prices."""
     limit(req, 60, 60)
+    odd = [w for w, bad in (("%d listings" % len(body.listings), len(body.listings) > 30), ("non-item entries", any(not isinstance(l, dict) for l in body.listings)),
+                            ("search id of %d" % len(body.grp), len(body.grp) > 80), ("key of %d" % len(body.key or ""), bool(body.key) and not 16 <= len(body.key) <= 40),
+                            ("mode of %d" % len(body.mode or ""), len(body.mode or "") > 10)) if bad]
+    if odd:
+        print("market: trimmed (" + ", ".join(odd) + ")", flush=True)
+    body.listings = [l for l in body.listings if isinstance(l, dict)][:30]
+    body.grp, body.mode = body.grp[:80], (body.mode or "")[:10] or None
+    body.key = body.key[:40] if body.key and len(body.key) >= 16 else None
     cat = CATEGORIES.get(body.base)
     if not cat:
         print(f"market: no category for base {body.base[:40]!r}, {len(body.listings)} listings dropped", flush=True)

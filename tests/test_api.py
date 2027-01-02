@@ -1391,3 +1391,10 @@ def test_an_upgrade_scan_teaches_tiers_too(client):
     assert r.status_code == 200
     got = client.post("/v1/tiers", json={"items": [{"base": "Gold Ring", "mods": ["+125 to maximum Life"]}]}).json()["tiers"][0]
     assert got == [{"t": "S1", "m": [[120, 139]], "l": 65}]
+
+
+def test_a_market_report_that_is_a_little_off_is_trimmed_not_refused(client):
+    l = {"iid": "m1", "base": "Gold Ring", "div": 1, "mods": {"e": ["+90 to maximum Life"]}}
+    many = [dict(l, iid=f"m{i}") for i in range(45)] + [None, "x"]
+    r = client.post("/v1/market", json={"league": "Standard", "base": "Gold Ring", "grp": "g" * 120, "listings": many, "key": "short", "mode": "strict"})
+    assert r.status_code == 200 and r.json()["stored"] == 30
