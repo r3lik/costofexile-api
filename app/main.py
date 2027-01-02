@@ -313,10 +313,14 @@ def market_add(body: MarketIn, req: Request):
     limit(req, 60, 60)
     cat = CATEGORIES.get(body.base)
     if not cat:
+        print(f"market: no category for base {body.base[:40]!r}, {len(body.listings)} listings dropped", flush=True)
         return {"stored": 0}
-    market.learn_tiers(cat, body.listings)
+    tiers = market.learn_tiers(cat, body.listings)
     gone = market.track(body.league, f"{body.key}|{body.mode or 'strict'}", body.listings) if body.key else 0
-    return {"stored": market.add(body.league, cat, body.grp, body.listings), "gone": gone}
+    stored = market.add(body.league, cat, body.grp, body.listings)
+    # one line per report (no visitor, no listing): the feed went quiet once without anyone noticing
+    print(f"market: {cat} {len(body.listings)} listings, {stored} stored, {tiers} new tiers, {'pricing' if body.key else 'scan'}", flush=True)
+    return {"stored": stored, "gone": gone}
 
 
 @app.get("/v1/market/learned")
@@ -446,8 +450,8 @@ def upgrade_score(body: ScoreIn, req: Request):
         c = CATEGORIES.get(str(l.get("base") or "")) or CATEGORIES.get(body.item.base)
         if c and l.get("tm"):
             by_cat.setdefault(c, []).append(l)
-    for c, ls in by_cat.items():
-        market.learn_tiers(c, ls)
+    new = sum(market.learn_tiers(c, ls) for c, ls in by_cat.items())
+    print(f"score: {len(body.listings)} listings, {sum(map(len, by_cat.values()))} with tiers, {new} new tiers", flush=True)
     return {"scores": upgrades.score(body.item.model_dump(), body.goal, body.listings)}
 
 
