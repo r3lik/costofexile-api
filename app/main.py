@@ -439,6 +439,15 @@ def upgrade_score(body: ScoreIn, req: Request):
     limit(req, 120, 60)
     if body.goal not in upgrades.GOALS:
         raise HTTPException(400, "unknown goal")
+    # the listings of an upgrade scan carry their mods' tiers too (helper 1.0.12+): learn them here as well, so
+    # worn gear gets its tier tags even when the page's market report doesn't arrive
+    by_cat: dict = {}
+    for l in body.listings:
+        c = CATEGORIES.get(str(l.get("base") or "")) or CATEGORIES.get(body.item.base)
+        if c and l.get("tm"):
+            by_cat.setdefault(c, []).append(l)
+    for c, ls in by_cat.items():
+        market.learn_tiers(c, ls)
     return {"scores": upgrades.score(body.item.model_dump(), body.goal, body.listings)}
 
 

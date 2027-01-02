@@ -1381,3 +1381,13 @@ def test_a_stat_text_with_a_plus_before_its_number_is_matched():
     ix._build({"result": [{"id": "implicit", "entries": [{"id": "implicit.mark", "text": "Mark Skills have +# to Limit", "type": "implicit"}]}]})
     from app.upgrades import implicit_ids
     assert implicit_ids(ix, "Mark Skills have +1 to Limit") == (["implicit.mark"], 1.0)
+
+
+def test_an_upgrade_scan_teaches_tiers_too(client):
+    import app.main as main
+    sid = "stat_" + main.stats.match("+85 to maximum Life")["ids"][0].split("stat_")[-1]
+    l = {"iid": "u1", "base": "Gold Ring", "div": 1, "mods": {"e": ["+130 to maximum Life"]}, "tm": {"e": [{"t": "S1", "h": sid, "l": 65, "m": [[120, 139]]}]}}
+    r = client.post("/v1/upgrades/score", json={"goal": "life", "item": {"base": "Gold Ring", "rarity": "rare", "mods": ["+85 to maximum Life"]}, "listings": [l]})
+    assert r.status_code == 200
+    got = client.post("/v1/tiers", json={"items": [{"base": "Gold Ring", "mods": ["+125 to maximum Life"]}]}).json()["tiers"][0]
+    assert got == [{"t": "S1", "m": [[120, 139]], "l": 65}]
