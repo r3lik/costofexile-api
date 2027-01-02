@@ -1396,5 +1396,14 @@ def test_an_upgrade_scan_teaches_tiers_too(client):
 def test_a_market_report_that_is_a_little_off_is_trimmed_not_refused(client):
     l = {"iid": "m1", "base": "Gold Ring", "div": 1, "mods": {"e": ["+90 to maximum Life"]}}
     many = [dict(l, iid=f"m{i}") for i in range(45)] + [None, "x"]
-    r = client.post("/v1/market", json={"league": "Standard", "base": "Gold Ring", "grp": "g" * 120, "listings": many, "key": "short", "mode": "strict"})
+    r = client.post("/v1/market", json={"league": "Standard", "base": "Gold Ring", "grp": "g" * 600, "listings": many, "key": "short", "mode": "strict"})
     assert r.status_code == 200 and r.json()["stored"] == 30
+
+
+def test_long_search_ids_stay_apart(client):
+    import app.main as main
+    l = {"iid": "s1", "base": "Gold Ring", "div": 1, "mods": {"e": ["+90 to maximum Life"]}}
+    for tail in ("a", "b"):
+        assert client.post("/v1/market", json={"league": "Standard", "base": "Gold Ring", "grp": "x" * 400 + tail, "listings": [dict(l, iid="s" + tail)]}).json()["stored"] == 1
+    grps = {r[0] for r in main.market.db.execute("SELECT grp FROM obs WHERE iid IN ('sa', 'sb')")}
+    assert len(grps) == 2 and all(len(g) <= 80 for g in grps)

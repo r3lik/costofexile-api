@@ -314,7 +314,7 @@ class MarketIn(BaseModel):
     base: str = Field(max_length=80)
     # Loose on purpose: a report that is a little off (a longer search id, a few listings too many, an odd entry)
     # is trimmed below, not refused. Strict limits here once threw away every report for a week.
-    grp: str = Field(min_length=1, max_length=300)         # the trade search id: its listings are compared together
+    grp: str = Field(min_length=1, max_length=8000)         # the trade search id: its listings are compared together
     listings: list = Field(default_factory=list, max_length=200)
     # pricing searches only (cheapest first): the item's price key and which search ran, to notice listings that leave
     key: Optional[str] = Field(default=None, max_length=120)
@@ -326,12 +326,15 @@ def market_add(body: MarketIn, req: Request):
     """Listings a player's trade search saw (item + price only), to learn which mods move prices."""
     limit(req, 60, 60)
     odd = [w for w, bad in (("%d listings" % len(body.listings), len(body.listings) > 30), ("non-item entries", any(not isinstance(l, dict) for l in body.listings)),
-                            ("search id of %d" % len(body.grp), len(body.grp) > 80), ("key of %d" % len(body.key or ""), bool(body.key) and not 16 <= len(body.key) <= 40),
+                            ("key of %d" % len(body.key or ""), bool(body.key) and not 16 <= len(body.key) <= 40),
                             ("mode of %d" % len(body.mode or ""), len(body.mode or "") > 10)) if bad]
     if odd:
         print("market: trimmed (" + ", ".join(odd) + ")", flush=True)
     body.listings = [l for l in body.listings if isinstance(l, dict)][:30]
-    body.grp, body.mode = body.grp[:80], (body.mode or "")[:10] or None
+    # the trade site's search ids grew from about ten characters to hundreds: keep a short digest of a long one
+    # (cutting it could make two different searches look like one)
+    body.grp = body.grp if len(body.grp) <= 80 else "h:" + hashlib.sha1(body.grp.encode()).hexdigest()
+    body.mode = (body.mode or "")[:10] or None
     body.key = body.key[:40] if body.key and len(body.key) >= 16 else None
     cat = CATEGORIES.get(body.base)
     if not cat:
