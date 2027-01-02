@@ -607,7 +607,7 @@ def recent_rows() -> list:
     if time.time() - _recent["at"] < 60:
         return _recent["rows"]
     num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
-    rows = []
+    rows, seen = [], set()
     for sid, payload in shares.listed():
         try:
             p = preview.decode(payload)
@@ -623,6 +623,14 @@ def recent_rows() -> list:
         if len(main) < 6 or priced < 0.9 * len(main) or total < 0.05:
             continue
         raw = " ".join(str(p["char"].get("name") or "").split())
+        # One row per character. Links of one browser already share a family (root), but the same character priced
+        # in a second browser or on a testing site starts another: it showed twice, with two totals. A character's
+        # name is its own in a league, so the newest row for a name wins (rows come newest first).
+        who = None if s["fallback"] or not raw else (raw.lower(), s["league"])
+        if who in seen:
+            continue
+        if who:
+            seen.add(who)
         rows.append({"id": sid, "name": (s["cls"] or "A character") if s["fallback"] else raw[:NAME_MAX], "cls": s["cls"], "base": s["base_cls"],
                      "level": s["level"], "league": s["league"], "hc": s["hc"], "died": s["died"], "total": round(total, 3),
                      "conf": s["conf"] and {"word": s["conf"]["word"], "score": s["conf"]["score"]},

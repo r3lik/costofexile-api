@@ -237,7 +237,8 @@ class Market:
                 for m in set(json.loads(mods)):
                     count[m] += 1
             out = []
-            for m, c in sorted(count.items(), key=lambda kv: -kv[1]):
+            # skill levels for the wearer's weapon go first: they shape a build more than any resistance does
+            for m, c in sorted(count.items(), key=lambda kv: (not (kind and LEVEL_OF.search(kv[0])), -kv[1])):
                 lv = LEVEL_OF.search(m)
                 # "+N to Level of all Melee Skills" is no use to a bow: skill levels are suggested for the wearer's weapon only
                 if m in have or c / n < floor or c < 3 or (lv and kind and lv.group(1) not in kind) or (ok and not ok(m)):

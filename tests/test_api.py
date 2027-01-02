@@ -1453,3 +1453,17 @@ def test_a_wanted_mod_is_required_and_replaces_the_gain(client):
     assert q["target"] == 40 and plain["target"] > 80                            # half the life is enough now
     assert q["query"]["sort"] == {"price": "asc"}
     assert "pseudo.pseudo_total_resistance" not in text                          # "keep resistances" would rule most of them out
+
+
+def test_recently_priced_shows_a_character_once_whichever_browser_priced_it(client):
+    """The same character priced in a second browser or on a testing site starts its own family of links: it
+    showed twice, with two totals. One row per name and league, the newest."""
+    import app.main as main
+    char = lambda name, total, league="HC Conquerors of Wraeclast": {"v": 1, "league": league, "at": 1798070000000, "total": total, "upx": [1.25] * 10,
+                                 "char": {"name": name, "cls": "Ranger", "asc": "Pathfinder", "level": 64, "items": [{"slot": "ring"}] * 10}}
+    post = lambda p: client.post("/v1/share", json={"payload": _packed(p), "list": True}).json()["id"]
+    rows = lambda: (main._recent.update(at=0.0), client.get("/v1/recent", headers={"Origin": "https://costofexile.com"}).json()["rows"])[1]
+    post(char("Oriana", 8.5))                                            # one browser
+    b = post(char("oriana", 10.6))                                       # another, later: no "prev", so a second family
+    sc = post(char("Oriana", 3, league="Conquerors of Wraeclast"))       # the same name in the other league is another character
+    assert [(r["id"], r["total"]) for r in rows()] == [(sc, 3), (b, 10.6)]
