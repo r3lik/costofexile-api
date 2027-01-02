@@ -54,6 +54,15 @@ UNWANTED = 0.5          # half as often or less: players drop it
 TAG2, TAG1 = re.compile(r"\[[^\]|]*\|([^\]]*)\]"), re.compile(r"\[([^\]|]*)\]")
 
 
+MIN_PEERS = 8           # a group answers once it has this many items of the kind
+PEER_SHARE = 0.33       # players like you: a mod on a third of their items is worth suggesting
+ALL_SHARE = 0.15        # everyone: a lower bar, since builds differ (and the skill-level mods are picked by weapon)
+LEVEL_OF = re.compile(r"Level of all (\w+) Skills")
+# which "+N to Level of all X Skills" suit a weapon type
+SKILL_KIND = {**{w: ("Projectile", "Attack") for w in ("weapon.bow", "weapon.crossbow")}, "weapon.spear": ("Projectile", "Melee", "Attack"),
+              **{w: ("Spell",) for w in ("weapon.wand", "weapon.staff")}, "weapon.sceptre": ("Minion", "Spell"),
+              **{w: ("Melee", "Attack") for w in ("weapon.claw", "weapon.dagger", "weapon.flail", "weapon.oneaxe", "weapon.onemace", "weapon.onesword",
+                                                 "weapon.twoaxe", "weapon.twomace", "weapon.twosword", "weapon.warstaff", "weapon.talisman")}}
 TIER_RE, STAT_RE = re.compile(r"^[PS]\d{1,2}$"), re.compile(r"^stat_\d{1,12}$")
 
 
@@ -93,6 +102,8 @@ class Market:
                 first REAL NOT NULL, last REAL NOT NULL, PRIMARY KEY (league, key, iid));
             CREATE TABLE IF NOT EXISTS gone (league TEXT NOT NULL, key TEXT NOT NULL, iid TEXT NOT NULL, div REAL NOT NULL,
                 at REAL NOT NULL, stayed REAL NOT NULL, PRIMARY KEY (league, key, iid));
+            CREATE TABLE IF NOT EXISTS peers (league TEXT NOT NULL, cat TEXT NOT NULL, wid TEXT NOT NULL, mods TEXT NOT NULL,
+                day INTEGER NOT NULL, cls TEXT, asc TEXT, wcat TEXT, PRIMARY KEY (league, wid));
             CREATE TABLE IF NOT EXISTS tiers (cat TEXT NOT NULL, stat TEXT NOT NULL, tier TEXT NOT NULL, mags TEXT NOT NULL,
                 level INTEGER, seen INTEGER NOT NULL, PRIMARY KEY (cat, stat, tier, mags));
             CREATE TABLE IF NOT EXISTS worn (league TEXT NOT NULL, cat TEXT NOT NULL, wid TEXT NOT NULL, mods TEXT NOT NULL,
@@ -186,7 +197,7 @@ class Market:
             self.db.commit()
         return len(left)
 
-    def wear(self, league: str, cat: str | None, base: str, lines: list[str]) -> None:
+    def wear(self, league: str, cat: str | None, base: str, lines: list[str], build: dict | None = None) -> None:
         """One equipped item sent for pricing. wid is a hash of the item itself, so opening the same character
         again doesn't count its gear twice; it says nothing about whose item it is."""
         mods = sorted({tmpl(re.sub(r"^(?:Fractured|Desecrated):\s*", "", str(x))[:160]) for x in lines[:20]})
@@ -196,7 +207,46 @@ class Market:
         with self.lock:
             self.db.execute("INSERT OR REPLACE INTO worn VALUES (?,?,?,?,?)",
                             (league, cat, wid, json.dumps(mods, separators=(",", ":")), int(time.time() // 86400)))
+            # with the wearer's class, ascendancy and weapon type (never a name or a level): "what do bow Pathfinders
+            # wear on an amulet?" for mod suggestions. Only sent along where the privacy page says so.
+            if build and any(build.get(k) for k in ("cls", "asc", "wcat")):
+                self.db.execute("INSERT OR REPLACE INTO peers VALUES (?,?,?,?,?,?,?,?)",
+                                (league, cat, wid, json.dumps(mods, separators=(",", ":")), int(time.time() // 86400),
+                                 *(str(build.get(k) or "")[:40] or None for k in ("cls", "asc", "wcat"))))
             self.db.commit()
+
+    # --- mod suggestions ---
+    def suggest(self, league: str, cat: str | None, have: set, cls: str | None, asc: str | None, wcat: str | None, ok=None) -> list[dict]:
+        """Mods that players like this one wear on this kind of item and this item lacks. The closest group with
+        enough items decides: same ascendancy, then same class, then same weapon type, then everyone (the plain
+        worn-gear counts, which carry no build). ok(mod) -> whether the mod can be searched for."""
+        if not cat:
+            return []
+        groups = []
+        with self.lock:
+            for label, col, val, floor in (("asc", "asc", asc, PEER_SHARE), ("cls", "cls", cls, PEER_SHARE), ("wcat", "wcat", wcat, PEER_SHARE)):
+                if val:
+                    groups.append((label, val, floor, self.db.execute(f"SELECT mods FROM peers WHERE league = ? AND cat = ? AND {col} = ?", (league, cat, val)).fetchall()))
+            groups.append(("all", None, ALL_SHARE, self.db.execute("SELECT mods FROM worn WHERE league = ? AND cat = ?", (league, cat)).fetchall()))
+        kind = SKILL_KIND.get(wcat or "")
+        for label, val, floor, rows in groups:
+            if len(rows) < MIN_PEERS:
+                continue
+            n, count = len(rows), defaultdict(int)
+            for (mods,) in rows:
+                for m in set(json.loads(mods)):
+                    count[m] += 1
+            out = []
+            for m, c in sorted(count.items(), key=lambda kv: -kv[1]):
+                lv = LEVEL_OF.search(m)
+                # "+N to Level of all Melee Skills" is no use to a bow: skill levels are suggested for the wearer's weapon only
+                if m in have or c / n < floor or c < 3 or (lv and kind and lv.group(1) not in kind) or (ok and not ok(m)):
+                    continue
+                out.append({"mod": m, "n": c, "of": n, "share": round(c / n, 2), "group": label, "who": val})
+                if len(out) == 3:
+                    break
+            return out   # the closest group with enough items answers, even with nothing to suggest
+        return []
 
     def left(self, league: str, key: str) -> dict | None:
         """Listings that left this search's cheapest ten in the last two weeks: how many, and their median price."""
@@ -213,6 +263,7 @@ class Market:
             self.db.execute("DELETE FROM seen WHERE last < ?", (time.time() - SEEN_DAYS * 86400,))
             self.db.execute("DELETE FROM gone WHERE at < ?", (time.time() - KEEP_DAYS * 86400,))
             self.db.execute("DELETE FROM worn WHERE day < ?", (int(time.time() // 86400) - KEEP_DAYS,))
+            self.db.execute("DELETE FROM peers WHERE day < ?", (int(time.time() // 86400) - KEEP_DAYS,))
             self.db.commit()
 
     # --- learning ---

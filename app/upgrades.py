@@ -174,8 +174,24 @@ def implicit_ids(index, raw) -> tuple[list, float | None]:
     return list((index.lit.get("implicit", {}).get(t) or ([],))[0]), None
 
 
+WANT_KEEP = 0.5   # with a wanted mod, the goal only has to keep half of what the equipped item gives
+
+
+def want_ids(index, mod: str) -> list:
+    """The trade site's stat ids for a mod type ("# to Level of all Projectile Skills"), in any rolled form."""
+    if index is None:
+        return []
+    out = []
+    for k in ("explicit", "fractured", "desecrated"):
+        for t in (mod, mod.replace("#", "+#", 1)):
+            for i in index.by_kind.get(k, {}).get(t, []):
+                if i not in out:
+                    out.append(i)
+    return out
+
+
 def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res: bool, no_uniques: bool = False, index=None,
-          same_type: bool = True, same_base: bool = False, keep_imp: list | None = None) -> dict:
+          same_type: bool = True, same_base: bool = False, keep_imp: list | None = None, want: list | None = None) -> dict:
     """The trade search for one slot. gain = 0.2 for 'at least +20%'. budget_ex = max price in exalted equivalent.
     Returns "alts": the same search in up to three forms, best first. The page uses the first and moves to the next
     only if the trade site refuses one: "bare" (strongest first, runes left out), "best" (strongest first by the
@@ -189,6 +205,11 @@ def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res:
     # the listings are then scored with the whole energy shield, so a lower-ES base drops out there
     seek = now["allm"] if goal == "all" else cur
     target = max(seek * (1 + gain), seek + (step if gain >= 0.1 else step / 2))
+    # A wanted mod (a suggestion the player chose to require) IS the upgrade: the search asks for it instead of
+    # for a gain at the goal, which only has to stay at half or more. Such items rarely beat yours on life as well.
+    wanted = [ids for ids in (want_ids(index, w) for w in (want or [])[:3]) if ids]
+    if wanted:
+        target = seek * WANT_KEEP
     target = round(target, 1) if goal == "dps" else int(-(-target // 1))
     cat = CATEGORIES.get(item["base"])
     tf: dict = {"category": {"option": cat}} if cat else {}
@@ -257,7 +278,12 @@ def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res:
                 stats.append(fs[0])
             else:
                 groups.append({"type": "count", "value": {"min": 1}, "filters": fs})
-    if keep_res and goal not in ("res", "all") and now["res"] > 0:
+    for ids in wanted:
+        if len(ids) == 1:
+            stats.append({"id": ids[0], "disabled": False})
+        else:
+            groups.append({"type": "count", "value": {"min": 1}, "filters": [{"id": i, "disabled": False} for i in ids]})
+    if keep_res and not wanted and goal not in ("res", "all") and now["res"] > 0:
         stats.append({"id": "pseudo.pseudo_total_resistance", "value": {"min": int(now["res"])}, "disabled": False})
     if isinstance(item.get("req"), int) and 0 < item["req"] < 100:   # only items this character can wear
         filters["req_filters"] = {"filters": {"lvl": {"max": item["req"]}}}
@@ -280,7 +306,9 @@ def build(item: dict, goal: str, gain: float, budget_ex: float | None, keep_res:
         rest = [g for g in groups if g.get("type") != "weight"]
         ands = [s for s in stats if not (kind == "stat" and s["id"] == fid)]
         alts.insert(0, {"mode": "bare", "query": {"query": whole_query([bare] + rest, ands), "sort": {"statgroup.0": "desc"}}})
-    return {"goal": goal, "label": label, "unit": unit, "current": cur, "target": target, "now": now, "kept": kept, "whole": whole(item),
+    if wanted:   # cheapest first: every result has the mod, so the price is what tells them apart
+        alts.sort(key=lambda a: a["mode"] != "cheap")
+    return {"goal": goal, "label": label, "unit": unit, "current": cur, "target": target, "now": now, "kept": kept, "whole": whole(item), "wanted": len(wanted),
             "query": alts[0]["query"], "alts": alts}
 
 

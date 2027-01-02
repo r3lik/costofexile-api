@@ -1407,3 +1407,49 @@ def test_long_search_ids_stay_apart(client):
         assert client.post("/v1/market", json={"league": "Standard", "base": "Gold Ring", "grp": "x" * 400 + tail, "listings": [dict(l, iid="s" + tail)]}).json()["stored"] == 1
     grps = {r[0] for r in main.market.db.execute("SELECT grp FROM obs WHERE iid IN ('sa', 'sb')")}
     assert len(grps) == 2 and all(len(g) <= 80 for g in grps)
+
+
+def test_mod_suggestions_come_from_players_like_you(client, monkeypatch):
+    """What players with the same ascendancy / class / weapon wear in a slot and this item lacks. Worn gear with
+    its build is only recorded from the testing sites (until the privacy line is live); without enough peers the
+    plain worn-gear counts answer, with skill-level mods picked by the weapon."""
+    import app.main as main
+    monkeypatch.setattr(main, "LEARN_WORN", True)
+    ex = main.stats.by_kind.setdefault("explicit", {})
+    for text in ("#% to Fire Resistance", "# to maximum Life", "# to Level of all Projectile Skills", "# to Level of all Melee Skills"):
+        ex.setdefault(text, ["explicit.t" + str(abs(hash(text)) % 10**8)])
+    ring = lambda i, extra: {"base": "Gold Ring", "rarity": "rare", "mods": [f"+{60 + i} to maximum Life", f"+{20 + i}% to Fire Resistance"] + extra}
+    bow = {"base": "Heavy Bow", "rarity": "rare", "mods": ["93% increased Physical Damage", "13% increased Attack Speed"]}
+    send = lambda i, extra, origin, **b: client.post("/v1/query/batch", headers={"Origin": origin},
+                                                    json={"league": "Standard", "items": [ring(i, extra), bow], **b})
+    # the live site: the build is not recorded
+    for i in range(9):
+        assert send(i, ["+2 to Level of all Melee Skills"], "https://costofexile.com", cls="Ranger", asc="Pathfinder").status_code == 200
+    assert main.market.db.execute("SELECT count(*) FROM peers").fetchone()[0] == 0
+    mine = {"league": "Standard", "cls": "Ranger", "asc": "Pathfinder", "weapon": "Heavy Bow", "items": [{"base": "Gold Ring", "mods": ["+70 to maximum Life"]}]}
+    got = client.post("/v1/upgrades/suggest", json=mine).json()["items"][0]
+    # everyone's rings: fire resistance is common and missing here; melee levels are no use to a bow
+    assert [s["mod"] for s in got] == ["#% to Fire Resistance"] and got[0]["group"] == "all" and got[0]["of"] == 9
+    # a testing site: recorded with class, ascendancy and the weapon's type
+    for i in range(10, 18):
+        assert send(i, ["+2 to Level of all Projectile Skills"] if i % 2 else [], "https://beta.costofexile.com", cls="Ranger", asc="Pathfinder").status_code == 200
+    assert main.market.db.execute("SELECT DISTINCT cls, asc, wcat FROM peers").fetchall() == [("Ranger", "Pathfinder", "weapon.bow")]
+    got = client.post("/v1/upgrades/suggest", json=mine).json()["items"][0]
+    assert got[0]["group"] == "asc" and got[0]["who"] == "Pathfinder"
+    assert {"mod": "# to Level of all Projectile Skills", "n": 4, "of": 8, "share": 0.5, "group": "asc", "who": "Pathfinder"} in got
+    assert all(s["mod"] != "# to maximum Life" for s in got)                     # the item has it already
+
+
+def test_a_wanted_mod_is_required_and_replaces_the_gain(client):
+    body = {"league": "Standard", "goal": "life", "gain": 0.2, "item": {"base": "Gold Ring", "rarity": "rare", "mods": ["+80 to maximum Life", "+30% to Fire Resistance"]}}
+    import app.main as main
+    main.stats.by_kind.setdefault("explicit", {}).setdefault("# to Level of all Projectile Skills", ["explicit.projlvl"])
+    plain = client.post("/v1/upgrades/query", json=body).json()
+    q = client.post("/v1/upgrades/query", json={**body, "want": ["# to Level of all Projectile Skills", "no such mod at all"]}).json()
+    text = json.dumps(q["query"])
+    import app.main as main
+    sid = main.stats.by_kind["explicit"]["# to Level of all Projectile Skills"][0]
+    assert q["wanted"] == 1 and sid in text and sid not in json.dumps(plain["query"])
+    assert q["target"] == 40 and plain["target"] > 80                            # half the life is enough now
+    assert q["query"]["sort"] == {"price": "asc"}
+    assert "pseudo.pseudo_total_resistance" not in text                          # "keep resistances" would rule most of them out

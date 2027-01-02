@@ -51,7 +51,7 @@ from .graveyard import Graveyard
 from .shares import ShareStore
 from . import preview
 from .stats import CATEGORIES, MID_BELOW, TIGHT_FROM, WIDEN_BELOW, WIDEN_MAX, StatIndex, build_query, own_defences, template
-from .market import Market
+from .market import Market, tmpl
 from . import upgrades
 
 DATA = Path(os.environ.get("COST_DATA", "/data"))
@@ -109,6 +109,9 @@ class QueryIn(BaseModel):
 class BatchIn(BaseModel):
     league: str = Field(max_length=60)
     items: list[Item] = Field(min_length=1, max_length=30)
+    # the character's class and ascendancy, for mod suggestions (what players like this one wear): see worn()
+    cls: Optional[str] = Field(default=None, max_length=40)
+    asc: Optional[str] = Field(default=None, max_length=40)
 
 
 class OwnIn(BaseModel):
@@ -269,10 +272,15 @@ def answer(q: dict, base: str, league: str, tr: frozenset) -> dict:
 LEARN_WORN = os.environ.get("COST_LEARN_WORN") == "1"
 
 
-def worn(league: str, cat: str | None, item) -> None:
+# ...and with the wearer's class, ascendancy and weapon type, for mod suggestions. From the testing sites only
+# until the privacy line that says so is on the live site; then COST_LEARN_BUILD=1 turns it on for everyone.
+LEARN_BUILD = os.environ.get("COST_LEARN_BUILD") == "1"
+
+
+def worn(league: str, cat: str | None, item, build: dict | None = None) -> None:
     """Note an equipped rare's category and mod types (no rolls, nothing about the player) for demand learning."""
     if LEARN_WORN and item.rarity in (None, "rare"):
-        market.wear(league, cat, item.base, item.mods)
+        market.wear(league, cat, item.base, item.mods, build)
 
 
 @app.post("/v1/query")
@@ -298,10 +306,13 @@ def query_batch(body: BatchIn, req: Request):
     if not stats.by_kind:
         raise HTTPException(503, "Stat list not loaded yet.")
     out = []
+    build = None
+    if (LEARN_BUILD or BETA_ORIGIN.match(req.headers.get("origin") or "")) and (body.cls or body.asc):
+        build = {"cls": body.cls, "asc": body.asc, "wcat": next((c for c in (CATEGORIES.get(i.base) for i in body.items) if c and c.startswith("weapon.")), None)}
     for it in body.items:
         q = build_query(it.model_dump(), stats, market=market, league=body.league, trying=trying(req))
         a = answer(q, it.base, body.league, trying(req))
-        worn(body.league, q["category"], it)
+        worn(body.league, q["category"], it, build)
         out.append({**a, "matched": len(q["matched"]), "unmatched": q["unmatched"],
                     "category": q["category"], "filters": q["filters"], "own": q["own"],
                     "strict": q["strict"], "loose": q["loose"], "widest": q["widest"], "ceil": q["ceil"], "url": trade_url(body.league, q["strict"]),
@@ -366,6 +377,7 @@ class UpgradeIn(BaseModel):
     same_type: bool = True     # armour: only the equipped item's armour type (evasion stays evasion)
     same_base: bool = False    # rings and amulets: only the equipped item's base type (pages before "keep implicits")
     keep_imp: Optional[list[str]] = Field(default=None, max_length=6)   # implicit lines an upgrade must have too (a setting)
+    want: Optional[list[str]] = Field(default=None, max_length=3)       # mod types an upgrade must have ("# to Level of all Projectile Skills")
 
 
 @app.post("/v1/upgrades/query")
@@ -373,7 +385,7 @@ def upgrade_query(body: UpgradeIn, req: Request):
     limit(req, 60, 60)
     try:
         q = upgrades.build(body.item.model_dump(), body.goal, body.gain, body.budget_ex, body.keep_res, body.no_uniques, index=stats, same_type=body.same_type, same_base=body.same_base,
-                           keep_imp=[str(l)[:200] for l in body.keep_imp or []])
+                           keep_imp=[str(l)[:200] for l in body.keep_imp or []], want=[str(l)[:160] for l in body.want or []])
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {**q, "url": trade_url(body.league, q["query"])}
@@ -450,6 +462,31 @@ def mod_tiers(body: TiersIn, req: Request):
             row.append(market.tier_of(cat, list(dict.fromkeys("stat_" + i.split("stat_")[-1] for i in ids if "stat_" in i)), m["nums"]))
         out.append(row)
     return {"tiers": out}
+
+
+class SuggestItem(BaseModel):
+    base: str = Field(max_length=80)
+    mods: list[str] = Field(default_factory=list, max_length=20)
+
+
+class SuggestIn(BaseModel):
+    league: str = Field(max_length=80)
+    cls: Optional[str] = Field(default=None, max_length=40)
+    asc: Optional[str] = Field(default=None, max_length=40)
+    weapon: Optional[str] = Field(default=None, max_length=80)     # the equipped weapon's base type
+    items: list[SuggestItem] = Field(max_length=30)
+
+
+@app.post("/v1/upgrades/suggest")
+def upgrade_suggest(body: SuggestIn, req: Request):
+    """Per item: up to three mod types that players like this one wear in that slot and this item lacks
+    ({mod, n, of, share, group: asc | cls | wcat | all, who}). Only mods the trade site can search for."""
+    limit(req, 30, 60)
+    wcat = CATEGORIES.get(body.weapon or "")
+    wcat = wcat if wcat and wcat.startswith("weapon.") else None
+    ok = lambda m: bool(upgrades.want_ids(stats, m))
+    return {"items": [market.suggest(body.league, CATEGORIES.get(it.base), {tmpl(re.sub(r"^(?:Fractured|Desecrated):\s*", "", str(x))[:160]) for x in it.mods},
+                                     body.cls, body.asc, wcat, ok) for it in body.items]}
 
 
 class ImplicitsIn(BaseModel):
